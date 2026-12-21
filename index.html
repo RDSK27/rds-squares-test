@@ -364,11 +364,14 @@ if('serviceWorker' in navigator){
         <div id="btn-start-wrap">
           <button id="btn-start" ontouchend="event.stopPropagation();" onclick="startGame()">START</button>
         </div>
+        <div class="start-wrap" id="btn-multi-wrap">
+          <button id="btn-multi" class="start-btn" type="button" ontouchend="event.stopPropagation();" onclick="mpEnter()">Multi</button>
+        </div>
         <div class="start-wrap">
           <button class="start-btn rank-btn" ontouchend="event.stopPropagation();" onclick="showRanking()" aria-label="Ranking"><svg viewBox="0 0 24 24" width="30" height="30" fill="none" stroke="#333333" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 21h8M12 13.5v7.5M7 4h10v5a5 5 0 0 1-10 0V4z"/><path d="M7 4H4v2a3 3 0 0 0 3 3M17 4h3v2a3 3 0 0 1-3 3"/></svg></button>
         </div>
       </div>
-  <div class="app-ver" style="margin-top:6px;padding-top:0;">v40</div>
+  <div class="app-ver" style="margin-top:6px;padding-top:0;">v41</div>
   <div id="user-name-bar" style="margin-top:8px;">
     <div style="display:flex;width:200px;gap:0;margin:0 auto;">
       <input id="user-ini-input" type="text" maxlength="3" placeholder="INI"
@@ -2050,5 +2053,1719 @@ L.std({ segs:{mo:'segModo', st:'segEstimulo', n:'segEnsayos'}, na:function(c,k){
 })();
 </script>
 <!-- /RDS LAB -->
+<!-- RDS MULTI (nucleo + adaptador; generado por _parches-inc/multi-aplicar.js) -->
+<script>
+/* ================= RDS MULTI · NUCLEO COMUN (v1, 2026-11-27) =================
+   Modo MULTI de la suite (varios moviles en un mismo ejercicio), comun a todas las apps. Bloque AUTONOMO: no depende del HTML,
+   las pantallas ni el Firebase de la app. Crea su propia capa a pantalla completa (#mpx), sus estilos y su conexion a Firestore
+   (import dinamico del SDK y app Firebase propia 'rds-multi' con la configuracion de la suite). Cada app solo define window.MPA (el
+   ADAPTADOR: que se ve y que es acierto/fallo en un turno) y llama a mpEnter() desde su boton MULTI.
+   Decidido por Roberto (24-27 nov): la sala la crea el ENTRENADOR. Dos modalidades:
+   - INDIVIDUAL: un deportista y varios moviles ("estaciones"); el turno salta de una estacion a otra al azar (nunca la misma dos veces
+     seguidas). Un fallo TERMINA. Resultado = MEDIA de los tiempos de reaccion de cada movil (el tiempo total real es informativo).
+   - GRUPOS: 2-4 equipos ROJO/AZUL/VERDE/BLANCO, un codigo por equipo (sala g+3 cifras, equipo = 4.a cifra), el turno salta a un
+     companero al azar. Carrera en TIEMPO REAL (reloj del servidor). Fallo = equipo ELIMINADO; si solo queda uno, gana.
+   - DUELOS (3-dic-2026): Grupos con 2 equipos en formato 1 contra 1, todos a la vez (ver bloque DUELOS).
+   - ELIMINACION (17-dic-2026): como la carrera, pero el equipo que pierde cada juego se queda sin su peor jugador (ver bloque ELIMINACION).
+   No se guardan resultados. Pruebas sin Firebase: index.html?multi=local (varias pestanas; salas en localStorage).
+   ADAPTADOR window.MPA = {
+     id:'reaction', name:'Reaction',                       // id -> coleccion rooms_<id>
+     opts(kind) -> [{k, label, items:[[valor,texto],...], def}]   // filas de juego en Crear sala (kind 'ind' | 'grp')
+     total(cfg) -> numero de turnos                        // cfg = {k: valor} elegido
+     modeTxt(cfg) -> 'Normal · 15'   rules(cfg,kind) -> texto de reglas (opcional)
+     newSet(cfg, kind, ids) -> datos de la partida (iguales para todos los equipos; ids = estaciones en Individual)
+     idle(stage, ctx)                                      // pinta el movil que espera
+     active(stage, ctx, done) -> funcion de limpieza       // turno de este movil; done({ok:true, rt:ms|null}) o done({ok:false, msg})
+   }   ctx = {kind, cfg, set, step (0..total-1), total, sid, n (estacion), team, mine} */
+(function(){
+'use strict';
+var FB_CFG={apiKey:'AIzaSyBbEgbWddPt_rhPM24bL_Nacp7TAlh1biM',authDomain:'rds-reaction-test.firebaseapp.com',projectId:'rds-reaction-test',storageBucket:'rds-reaction-test.firebasestorage.app',messagingSenderId:'490684952529',appId:'1:490684952529:web:bb53a9813bd58ecdb3baf0'};
+var FB_V='12.14.0';
+/* 28-nov (Roberto): solo el ADMINISTRADOR crea salas. Codigo pedido una vez por movil (se recuerda en localStorage y vale para todas las apps
+   de la suite, mismo origen). En el codigo solo esta la huella SHA-256 de 'rds-multi-admin:<codigo>', no el codigo. */
+var ADMIN_H='4eaea4216501125378c0913db6567cc7764989f667f4ce59edfaee20d95ba617';
+function isAdmin(){ try{ return localStorage.getItem('rds_mp_admin')===ADMIN_H; }catch(e){ return false; } }
+function sha(t){ try{ return crypto.subtle.digest('SHA-256', new TextEncoder().encode(t)).then(function(b){ return Array.prototype.map.call(new Uint8Array(b), function(x){ return ('0'+x.toString(16)).slice(-2); }).join(''); }); }catch(e){ return Promise.reject(e); } }
+/* l = tono claro del color para textos y estelas sobre fondo negro (pantalla de carrera y resultados, 28-nov) */
+var TEAMS=[null,{n:'Rojo',c:'#b03020',f:'#b03020',t:'#fff',l:'#e84030',k:'#d23a26'},{n:'Azul',c:'#1f5fbf',f:'#1f5fbf',t:'#fff',l:'#3b82f6',k:'#1f5fbf'},{n:'Verde',c:'#1e8a3c',f:'#1e8a3c',t:'#fff',l:'#2fbf5b',k:'#1e8a3c'},{n:'Blanco',c:'#f4f4f2',f:'#111',t:'#111',l:'#e8e8e8',k:'#8c8c8c'}];
+/* 28-nov (Roberto): NOMBRE opcional de cada equipo (p. ej. DELANTEROS), lo pone el entrenador en Crear sala; se guarda en la sala (d.tn) */
+function tname(d,t){ var n=d&&d.tn&&d.tn[t]; return n?String(n):TEAMS[t].n; }
+function tnClean(v){ return String(v||'').replace(/[^0-9A-Za-zÀ-ÿ ]/g,'').replace(/^\s+/,'').toUpperCase().slice(0,10); }
+var M={ built:false, on:false, code:'', sid:'', role:'', d:null, unsub:null, view:'', kind:'grp', nT:2, role0:'dir', entry:'grp', cg:3, cs:3, fresh:'new', dm:'race', el:1, dsel:'', dBn:0, elR:-1, dEnd:-1, waitUn:null, cfg:{}, tn:['','','','',''], rc:null,
+        turnKey:'', clean:null, busy:false, idleKey:'', cdIv:0, tickIv:0, tLocal:0, lastRound:-1, wl:null, ac:null };
+function q(id){ return document.getElementById(id); }
+function A(){ return window.MPA; }
+function local(){ return /[?&]multi=local\b/.test(location.search); }
+function col(){ return 'rooms_'+(A().id||'app'); }
+function esc(s){ return String(s==null?'':s).replace(/[&<>"]/g,function(c){ return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]; }); }
+function sidGet(){ var s=''; try{ s=sessionStorage.getItem('rds_mp_sid')||''; }catch(e){} if(!s){ s='s'+Math.random().toString(36).slice(2,8); try{ sessionStorage.setItem('rds_mp_sid',s); }catch(e){} } return s; }
+/* ---------- transporte: Firestore (app Firebase propia) o local (pruebas) ---------- */
+var fbP=null;
+function fb(){
+  if(!fbP) fbP=Promise.all([import('https://www.gstatic.com/firebasejs/'+FB_V+'/firebase-app.js'), import('https://www.gstatic.com/firebasejs/'+FB_V+'/firebase-firestore.js')]).then(function(r){
+    var App=r[0], F=r[1], app; try{ app=App.getApp('rds-multi'); }catch(e){ app=App.initializeApp(FB_CFG,'rds-multi'); }
+    return {F:F, db:F.getFirestore(app)};
+  });
+  return fbP;
+}
+/* 29-nov (Roberto: "Perception 2 no deja empezar: invalid-argument"): Firestore NO admite listas dentro de listas (p. ej. una rejilla por
+   turno) ni valores undefined. prep() guarda una lista que contiene listas como {__na: largo, i0, i1...} y quita los undefined; conv() la
+   vuelve a convertir en lista al leer. En local (?multi=local, JSON) no pasaba nada: por eso las pruebas no lo vieron. */
+function conv(v){ if(v && typeof v.toMillis==='function') return v.toMillis(); if(Array.isArray(v)) return v.map(conv);
+  if(v && typeof v==='object'){ var o={}, k, i; if(typeof v.__na==='number'){ var a=[]; for(i=0;i<v.__na;i++) a.push(conv(v['i'+i])); return a; } for(k in v) o[k]=conv(v[k]); return o; } return v; }
+function prep(F,v){ if(v==='__TS__') return F.serverTimestamp(); if(v==='__DEL__') return F.deleteField();
+  if(Array.isArray(v)){ var m=v.map(function(x){ return x===undefined?null:prep(F,x); }), i;
+    if(v.some(Array.isArray)){ var w={__na:m.length}; for(i=0;i<m.length;i++) w['i'+i]=m[i]; return w; } return m; }
+  if(v && typeof v==='object'){ var o={}, k; for(k in v) if(v[k]!==undefined) o[k]=prep(F,v[k]); return o; } return v; }
+/* 3-dic (Roberto: con 3 grupos "pulsaban el rojo y no pasaba nada", pantallas en negro al acabar): cada paso de cada equipo se
+   guardaba con una TRANSACCION sobre la misma sala; con varios equipos a la vez chocaban, Firestore las reintentaba y al final las daba
+   por fallidas y el turno se quedaba colgado. Ahora el paso normal se guarda con un update simple (cada equipo solo toca lo suyo) y el
+   estado de los equipos va por juego: tr.<juego>.<equipo> (d.tm se rellena al leer con norm()). Asi una escritura que llega tarde de
+   un juego anterior no estropea el siguiente. Las transacciones que quedan (ultimo paso, fin) se reintentan si fallan. */
+function norm(d){ if(!d || !d.tr || d.round==null) return d; var o={}, k; for(k in d) o[k]=d[k]; o.tm=d.tr[d.round]||{}; return o; }
+function TP(r,t){ return 'tr.'+((r&&r.round)||0)+'.'+t+'.'; }
+/* 21-dic (Roberto: en Memory Test un equipo entero se quedaba trabado y al rato seguia). Un envio sin respuesta o una escucha dormida se quedan
+   en la MISMA conexion muerta hasta que el movil se da cuenta, y volver a pedir la sala no la despierta. track() apunta los envios sin confirmar
+   y netKick() corta y rehace la conexion: lo pendiente sale solo al volver. */
+var WR=[], KICK_WR=2500, KICK_RD=1200;
+function track(p){ var o={t:performance.now()}; WR.push(o); function z(){ var i=WR.indexOf(o); if(i>=0) WR.splice(i,1); } p.then(z,z); return p; }
+function netKick(){
+  var now=performance.now(); if(local() || M.kicking || navigator.onLine===false || now-(M.kickAt||-1e9)<(M.kickGap||4000)) return;
+  M.kicking=true; M.kickGap=(now-(M.kickAt||-1e9)<30000)?Math.min(20000,(M.kickGap||4000)*2):4000; M.kickAt=now; M.syncAt=0; WR.forEach(function(o){ o.t=now; });
+  fb().then(function(x){ return x.F.disableNetwork(x.db).then(function(){ return x.F.enableNetwork(x.db); }); }).then(function(){ M.kicking=false; }, function(){ M.kicking=false; });
+}
+var FBT={
+  create:function(c,data){ return fb().then(function(x){ var ref=x.F.doc(x.db,col(),c); return x.F.runTransaction(x.db,function(t){ return t.get(ref).then(function(s){ if(s.exists()) throw new Error('exists'); t.set(ref,prep(x.F,data)); }); }); }); },
+  put:function(c,fn){ return fb().then(function(x){ var ref=x.F.doc(x.db,col(),c); return x.F.runTransaction(x.db,function(t){ return t.get(ref).then(function(s){ t.set(ref,prep(x.F,fn(s.exists()?norm(conv(s.data())):null))); }); }); }); },
+  watch:function(c,f){ var un=null, stop=false; fb().then(function(x){ if(stop) return; var sg=null; un=x.F.onSnapshot(x.F.doc(x.db,col(),c), {includeMetadataChanges:true}, function(s){
+    var mem=s.metadata.fromCache, v=s.exists()?norm(conv(s.data({serverTimestamps:'estimate'}))):null, j; if(!mem) M.liveAt=performance.now();
+    if(!v && mem) return;   /* sin red aun no se sabe si la sala existe: no es 'cerrada' */
+    j=JSON.stringify(v); if(j===sg) return; sg=j; f(v); }, function(e){ try{ console.warn('multi',e&&e.code); }catch(_){} }); }); return function(){ stop=true; if(un) un(); }; },
+  tx:function(c,fn){ return fb().then(function(x){ var ref=x.F.doc(x.db,col(),c); return x.F.runTransaction(x.db,function(t){ return t.get(ref).then(function(s){ var u=fn(s.exists()?norm(conv(s.data())):null); if(!u) return false; t.update(ref,prep(x.F,u)); return true; }); }); }); },
+  del:function(c){ return fb().then(function(x){ return x.F.deleteDoc(x.F.doc(x.db,col(),c)); }); },
+  mrg:function(c,v){ return fb().then(function(x){ return track(x.F.setDoc(x.F.doc(x.db,col(),c), prep(x.F,v), {merge:true})); }); },   /* documentos auxiliares: se crean solos; mezcla lo de cada movil */
+  up:function(c,u){ return fb().then(function(x){ return track(x.F.updateDoc(x.F.doc(x.db,col(),c), prep(x.F,u))); }); }   /* 3-dic: duelos, cada jugador solo escribe lo suyo */
+};
+var LOC=(function(){
+  var subs={};
+  function key(c){ return 'rds_mpL_'+col()+'_'+c; }
+  function rd(c){ try{ return JSON.parse(localStorage.getItem(key(c))||'null'); }catch(e){ return null; } }
+  function fix(v){ if(v==='__TS__') return Date.now(); if(v && typeof v==='object' && !Array.isArray(v)){ var o={}, k; for(k in v) o[k]=fix(v[k]); return o; } return v; }
+  function emit(c){ var d=norm(rd(c)); (subs[c]||[]).forEach(function(f){ f(d); }); }
+  window.addEventListener('storage', function(e){ var p='rds_mpL_'+col()+'_'; if(e.key && e.key.indexOf(p)===0) emit(e.key.slice(p.length)); });
+  function apply(d,u){ var k, p, o, i; for(k in u){ p=k.split('.'); o=d; for(i=0;i<p.length-1;i++){ if(!o[p[i]]||typeof o[p[i]]!=='object') o[p[i]]={}; o=o[p[i]]; } if(u[k]==='__DEL__') delete o[p[p.length-1]]; else o[p[p.length-1]]=fix(u[k]); } }
+  return {
+    create:function(c,data){ return new Promise(function(ok,ko){ if(rd(c)) return ko(new Error('exists')); localStorage.setItem(key(c),JSON.stringify(fix(data))); emit(c); ok(); }); },
+    put:function(c,fn){ return new Promise(function(ok){ localStorage.setItem(key(c),JSON.stringify(fix(fn(rd(c))))); emit(c); ok(); }); },
+    watch:function(c,f){ (subs[c]=subs[c]||[]).push(f); setTimeout(function(){ f(norm(rd(c))); },0); return function(){ subs[c]=(subs[c]||[]).filter(function(g){ return g!==f; }); }; },
+    tx:function(c,fn){ return new Promise(function(ok,ko){ var d=rd(c), u; try{ u=fn(norm(d)); }catch(e){ return ko(e); } if(!u) return ok(false); apply(d,u); localStorage.setItem(key(c),JSON.stringify(d)); emit(c); ok(true); }); },
+    mrg:function(c,v){ return new Promise(function(ok){ var d=rd(c)||{}; (function mz(o,n){ for(var k in n){ if(n[k] && typeof n[k]==='object' && !Array.isArray(n[k])){ if(!o[k]||typeof o[k]!=='object') o[k]={}; mz(o[k],n[k]); } else o[k]=n[k]; } })(d,fix(v)); localStorage.setItem(key(c),JSON.stringify(d)); emit(c); ok(true); }); },
+    del:function(c){ localStorage.removeItem(key(c)); emit(c); return Promise.resolve(); },
+    up:function(c,u){ return new Promise(function(ok){ var d=rd(c); if(!d) return ok(false); apply(d,u); localStorage.setItem(key(c),JSON.stringify(d)); emit(c); ok(true); }); }
+  };
+})();
+function T(){ return local()?LOC:FBT; }
+/* boton MULTI del inicio: tres botones redondos a 60 px (START rojo, MULTI negro, Ranking blanco), convencion desde Schulte v6 */
+(function(){ if(document.getElementById('mpx-home-css')) return; var s=document.createElement('style'); s.id='mpx-home-css';
+  s.textContent='.home-btn-row{gap:12px;}.home-btn-row #btn-start,.home-btn-row .start-btn{width:60px;height:60px;}'
+   +'.home-btn-row #btn-multi{background:radial-gradient(circle at 35% 30%,#5a5a5a 0%,#222 45%,#000 100%);color:#fff;font-family:-apple-system,BlinkMacSystemFont,"Helvetica Neue",Arial,sans-serif;font-weight:900;font-size:0.6rem;letter-spacing:0.18em;text-transform:uppercase;padding:0;}'
+   +'.home-btn-row #btn-multi:active{box-shadow:inset 0 3px 7px rgba(0,0,0,0.6);}'
+   +'.home-btn-row:has(> :nth-child(4)){gap:8px;}.home-btn-row:has(> :nth-child(4)) #btn-start,.home-btn-row:has(> :nth-child(4)) .start-btn{width:52px;height:52px;}';   /* 4 botones (p. ej. Lights con Libre) */
+  document.head.appendChild(s); })();
+/* ---------- sonido propio ---------- */
+function ac(){ try{ if(!M.ac){ var C=window.AudioContext||window.webkitAudioContext; if(C) M.ac=new C(); } if(M.ac && M.ac.state==='suspended') M.ac.resume(); }catch(e){} return M.ac; }
+function tone(f,t0,dur,vol,type){ var c=ac(); if(!c) return; try{ var o=c.createOscillator(), g=c.createGain(); o.type=type||'sine'; o.frequency.value=f; g.gain.setValueAtTime(0.0001,c.currentTime+t0); g.gain.exponentialRampToValueAtTime(vol||0.2,c.currentTime+t0+0.01); g.gain.exponentialRampToValueAtTime(0.0001,c.currentTime+t0+dur); o.connect(g); g.connect(c.destination); o.start(c.currentTime+t0); o.stop(c.currentTime+t0+dur+0.02); }catch(e){} }
+function sndOn(){ tone(988,0,0.09,0.22); tone(1319,0.11,0.12,0.22); }
+function sndOk(){ tone(780,0,0.08,0.18); }
+function sndFail(){ tone(196,0,0.14,0.17,'square'); tone(146,0.13,0.2,0.17,'square'); }
+window.mpSnd={on:sndOn, ok:sndOk, fail:sndFail};
+/* ---------- capa, estilos y pantallas ---------- */
+var EMB_M='<svg width="78" height="60" viewBox="0 0 78 60" fill="none" aria-hidden="true"><rect x="3" y="12" width="20" height="36" rx="4" stroke="#fff" stroke-width="2.5"/><rect x="29" y="4" width="20" height="40" rx="4" stroke="#e0533a" stroke-width="3"/><rect x="55" y="12" width="20" height="36" rx="4" stroke="#fff" stroke-width="2.5"/><path d="M23 30h6M49 30h6" stroke="#bbb" stroke-width="2" stroke-dasharray="2 2"/></svg>';
+var ICO_IND='<svg width="44" height="34" viewBox="0 0 44 34" fill="none" aria-hidden="true"><rect x="2" y="8" width="11" height="20" rx="2" stroke="#fff" stroke-width="2"/><rect x="16.5" y="3" width="11" height="22" rx="2" stroke="#fff" stroke-width="2.5"/><rect x="31" y="8" width="11" height="20" rx="2" stroke="#fff" stroke-width="2"/></svg>';
+function css(){
+  var s=document.createElement('style'); s.id='mpx-css';
+  s.textContent=[
+  '#mpx{position:fixed;inset:0;z-index:8500;display:none;flex-direction:column;background:linear-gradient(160deg,#f4f5f6 0%,#dfe1e4 45%,#c2c5c9 100%);font-family:Arial,Helvetica,sans-serif;color:#111;-webkit-user-select:none;user-select:none;}',
+  '#mpx *{box-sizing:border-box;}',
+  '#mpx .mx-v{display:none;flex:1;min-height:0;flex-direction:column;}',
+  '#mpx .mx-hdr{flex:none;height:52px;background:#000;border-bottom:4px solid #b03020;display:flex;align-items:center;justify-content:space-between;padding:0 12px;}',
+  '#mpx .mx-hdr span{font:900 11px Arial,sans-serif;letter-spacing:.14em;color:#888;text-transform:uppercase;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:60%;}',
+  '#mpx .mx-bk{background:none;border:0;color:#ccc;font:900 12px Arial,sans-serif;letter-spacing:.12em;text-transform:uppercase;padding:10px 4px;cursor:pointer;}',
+  '#mpx .mx-pb{flex:1;min-height:0;width:100%;max-width:420px;margin:0 auto;display:flex;flex-direction:column;align-items:center;gap:13px;padding:16px 16px 22px;overflow:auto;}',
+  '#mpx .mx-emb{flex:none;width:108px;height:108px;border-radius:50%;padding:5px;background:conic-gradient(#fff,#9a9a9a,#e8e8e8,#5a5a5a,#fff,#8a8a8a,#dcdcdc,#666,#fff);box-shadow:0 6px 14px rgba(0,0,0,.45);}',
+  '#mpx .mx-emb>div{width:100%;height:100%;border-radius:50%;background:radial-gradient(circle at 35% 30%,#4a4a4a 0%,#1a1a1a 55%,#000 100%);display:flex;align-items:center;justify-content:center;}',
+  '#mpx .mx-ttl{font:900 32px Arial,sans-serif;letter-spacing:.1em;text-transform:uppercase;line-height:1;text-align:center;}',
+  '#mpx .mx-ttl small{display:block;font:800 12px Arial,sans-serif;letter-spacing:.14em;color:#b03020;margin-top:8px;}',
+  '#mpx .mx-big{display:flex;align-items:center;gap:14px;width:100%;background:#000;border:0;border-radius:12px;border-top:5px solid #b03020;padding:16px 14px;color:#fff;text-align:left;cursor:pointer;box-shadow:0 6px 14px rgba(0,0,0,.35);}',
+  '#mpx .mx-big.alt{border-top-color:#fff;}',
+  '#mpx .mx-ic{width:56px;height:56px;flex:none;border-radius:50%;background:#1b1b1b;border:2px solid #444;display:flex;align-items:center;justify-content:center;}',
+  '#mpx .mx-big b{display:block;font:900 18px Arial,sans-serif;letter-spacing:.1em;text-transform:uppercase;}',
+  '#mpx .mx-big em{display:block;font:700 12px Arial,sans-serif;font-style:normal;color:#bbb;margin-top:4px;line-height:1.3;}',
+  '#mpx .mx-note{margin-top:auto;font:600 12px Arial,sans-serif;color:#444;text-align:center;line-height:1.35;}',
+  '#mpx .mx-card{width:100%;background:#000;border:3px solid #b03020;border-radius:12px;padding:12px;display:flex;flex-direction:column;gap:8px;color:#fff;}',
+  '#mpx .mx-lbl{font:900 11px Arial,sans-serif;letter-spacing:.16em;color:#bdbdbd;text-transform:uppercase;}',
+  '#mpx .mx-seg{display:flex;border-top:4px solid #b03020;background:#111;}',
+  '#mpx .mx-seg button{flex:1;height:40px;border:0;border-right:3px solid #666;background:transparent;color:#fff;font:900 13px Arial,sans-serif;letter-spacing:1px;text-transform:uppercase;cursor:pointer;padding:0 4px;}',
+  '#mpx .mx-seg button:last-child{border-right:0;}',
+  '#mpx .mx-seg button.on{background:#b03020;}',
+  '#mpx .mx-tiles{display:flex;gap:10px;}',
+  '#mpx .mx-tiles button{flex:1;display:flex;flex-direction:column;align-items:center;gap:2px;padding:10px 6px;border:2px solid #333;border-radius:8px;background:#1b1b1b;color:#fff;cursor:pointer;}',
+  '#mpx .mx-tiles button.on{background:#b03020;border-color:#e0533a;}',
+  '#mpx .mx-tiles svg{margin-bottom:4px;}',
+  '#mpx .mx-tiles b{font:900 16px Arial,sans-serif;letter-spacing:.04em;text-transform:uppercase;}',
+  '#mpx .mx-tiles span{font:800 10px Arial,sans-serif;letter-spacing:.06em;text-transform:uppercase;opacity:.85;line-height:1.25;text-align:center;}',
+  '#mpx .mx-chips{display:flex;gap:4px;justify-content:center;margin:4px 0 8px;}',
+  '#mpx .mx-chips i{width:11px;height:22px;border-radius:3px;border:1.5px solid #000;display:block;}',
+  '#mpx .mx-teams{display:flex;gap:6px;justify-content:center;flex-wrap:wrap;}',
+  '#mpx .mx-teams span,#mpx .mx-chip{display:inline-block;font:900 11px Arial,sans-serif;letter-spacing:.06em;padding:3px 7px;border-radius:4px;border:2px solid #000;text-transform:uppercase;white-space:nowrap;}',
+  '#mpx .mx-hint{font:700 12px Arial,sans-serif;color:#bbb;text-align:center;line-height:1.35;}',
+  '#mpx .mx-ath{display:flex;gap:8px;}',
+  '#mpx .mx-ath input,#mpx .mx-ath select{height:46px;border-radius:8px;background:#fff;border:3px solid #111;color:#111;}',
+  '#mpx .mx-ath input{width:110px;font:900 22px Arial,sans-serif;letter-spacing:.2em;text-align:center;text-transform:uppercase;-webkit-user-select:text;user-select:text;}',
+  '#mpx .mx-ath select{flex:1;min-width:0;font:900 13px Arial,sans-serif;padding:0 8px;}',
+  '#mpx .mx-go{flex:none;width:100%;max-width:260px;height:54px;border:0;border-radius:12px;cursor:pointer;color:#fff;font:900 18px Arial,sans-serif;letter-spacing:.18em;text-transform:uppercase;background:radial-gradient(circle at 35% 30%,#5a5a5a 0%,#222 45%,#000 100%);border-top:4px solid #b03020;box-shadow:0 5px 12px rgba(0,0,0,.45);}#mpx .mx-go:active{transform:translateY(2px);}',
+  '#mpx .mx-err{font:700 13px Arial,sans-serif;color:#b03020;min-height:1em;text-align:center;}',
+  '#mpx .mx-rbrow{display:flex;justify-content:center;margin-top:auto;padding-top:6px;}',
+  '#mpx .mx-rb{width:84px;height:84px;border-radius:50%;padding:4px;background:conic-gradient(#fff,#9a9a9a,#e8e8e8,#5a5a5a,#fff,#8a8a8a,#dcdcdc,#666,#fff);box-shadow:0 5px 12px rgba(0,0,0,.55);}',
+  '#mpx .mx-rb:active{transform:translateY(3px);}',
+  '#mpx .mx-rb button{width:100%;height:100%;border-radius:50%;border:0;cursor:pointer;color:#fff;font:900 12px -apple-system,BlinkMacSystemFont,"Helvetica Neue",Arial,sans-serif;letter-spacing:.16em;text-transform:uppercase;box-shadow:inset 0 2px 4px rgba(255,255,255,.28),inset 0 -3px 6px rgba(0,0,0,.5);}',
+  '#mpx .mx-rb .red{background:radial-gradient(circle at 35% 30%,#e84030 0%,#b03020 45%,#7a1a10 100%);}',
+  '#mpx .mx-rb .blk{background:radial-gradient(circle at 35% 30%,#5a5a5a 0%,#222 45%,#000 100%);}',
+  '#mpx .mx-rb button:disabled{opacity:.35;}',
+  '#mpx .mx-otp{position:relative;display:flex;gap:8px;justify-content:center;cursor:text;}',
+  '#mpx .mx-otp input{position:absolute;inset:0;width:100%;height:100%;opacity:0;font-size:16px;border:0;}',
+  '#mpx .mx-otp span{width:54px;height:66px;border-radius:8px;background:#fff;border:3px solid #111;display:flex;align-items:center;justify-content:center;font:900 36px Arial,sans-serif;color:#111;}',
+  '#mpx .mx-otp span.cur{border-color:#b03020;box-shadow:0 0 0 3px rgba(176,48,32,.25);}',
+  '#mpx .mx-code{font:900 60px Arial,sans-serif;letter-spacing:.15em;color:#111;background:#f4f4f2;border:3px solid #111;border-radius:10px;padding:4px 20px;}',
+  '#mpx .mx-mode{font:800 12px Arial,sans-serif;letter-spacing:.1em;color:#b03020;text-transform:uppercase;text-align:center;}',
+  '#mpx .mx-h{font:900 20px Arial,sans-serif;letter-spacing:.08em;text-transform:uppercase;text-align:center;}',
+  '#mpx .mx-p{font:600 14px Arial,sans-serif;color:#555;text-align:center;line-height:1.35;}',
+  '#mpx .mx-li{font:800 16px Arial,sans-serif;padding:7px 0;border-bottom:1px solid #bbb;width:260px;text-align:center;}',
+  '#mpx .mx-team{width:100%;border:2px solid #111;border-radius:8px;overflow:hidden;}',
+  '#mpx .mx-th{display:flex;justify-content:space-between;align-items:center;padding:6px 12px;font:900 15px Arial,sans-serif;letter-spacing:.08em;text-transform:uppercase;}',
+  '#mpx .mx-th b{font-size:28px;letter-spacing:.14em;}',
+  '#mpx .mx-ms{display:flex;flex-wrap:wrap;gap:6px;padding:8px;background:#fff;min-height:22px;}',
+  '#mpx .mx-m{font:900 15px Arial,sans-serif;border:2px solid #111;border-radius:4px;padding:5px 9px;background:#f4f4f2;color:#111;}',
+  '#mpx .mx-none{font:600 13px Arial,sans-serif;color:#888;}',
+  '#mpx #mxV_play{background:#fff;}',
+  '#mpx .mx-play{flex:1;min-height:0;display:flex;flex-direction:column;gap:8px;padding:12px 16px 16px;position:relative;}',
+  '#mpx .mx-play.on{box-shadow:inset 0 0 0 10px var(--mxc,#b03020);}',
+  '#mpx .mx-top{flex:none;display:flex;justify-content:space-between;align-items:center;gap:8px;font:900 15px Arial,sans-serif;}',
+  '#mpx .mx-top .mx-chip{font-size:11px;padding:0 4px;}',
+  '#mpx #mxStop{background:#111;color:#fff;border:none;border-radius:50%;width:34px;height:34px;font-size:16px;cursor:pointer;flex:none;}',
+  '#mpx .mx-stage{flex:1;min-height:0;display:flex;flex-direction:column;position:relative;touch-action:none;}',
+  '#mpx .mx-dir{display:none;flex:1;flex-direction:column;align-items:center;justify-content:center;gap:6px;}',
+  '#mpx .mx-play.dir .mx-stage{display:none;}#mpx .mx-play.dir .mx-dir{display:flex;}',
+  '#mpx .mx-dir>b{font:900 110px Arial,sans-serif;line-height:1;}',
+  '#mpx .mx-dir>span{font:800 18px Arial,sans-serif;}',
+  '#mpx .mx-dir>em{font:800 18px Arial,sans-serif;color:#b03020;font-style:normal;text-align:center;}',
+  '#mpx .mx-race{width:100%;max-width:340px;display:flex;flex-direction:column;gap:16px;}',
+  '#mpx .mx-row{display:flex;align-items:center;gap:8px;}#mpx .mx-row.out{opacity:.45;}',
+  '#mpx .mx-row .mx-chip{min-width:62px;text-align:center;font-size:14px;}',
+  '#mpx .mx-bar{flex:1;height:26px;border:2px solid #111;border-radius:4px;background:#eee;overflow:hidden;}#mpx .mx-bar i{display:block;height:100%;}',
+  '#mpx .mx-n{font:900 24px Arial,sans-serif;min-width:2.6em;text-align:right;}#mpx .mx-n small{font-size:14px;color:#777;}',
+  '#mpx #mxCd{position:absolute;inset:0;display:none;align-items:center;justify-content:center;font:900 150px Arial,sans-serif;color:#b03020;background:rgba(255,255,255,.6);z-index:5;pointer-events:none;}',
+  '#mpx .mx-tab{border-collapse:collapse;font:700 14px Arial,sans-serif;color:#111;}',
+  '#mpx .mx-tab th,#mpx .mx-tab td{padding:6px 10px;border-bottom:1px solid #bbb;text-align:center;}',
+  '#mpx .mx-tab th{font-size:12px;color:#666;text-transform:uppercase;letter-spacing:.06em;}',
+  '#mpx .mx-cl{display:flex;flex-direction:column;gap:6px;margin-top:10px;text-align:left;}',
+  '#mpx .mx-cr{font:700 14px Arial,sans-serif;}#mpx .mx-x{color:#b03020;}',
+  '#mpx .mx-big2{width:100%;display:flex;flex-direction:column;gap:12px;}',
+  /* 28-nov (Roberto): la pantalla Crear sala del entrenador, mas compacta para que quepa entera sin desplazarse */
+  '#mxV_create .mx-pb{gap:7px;padding:8px 12px 10px;}',
+  '#mxV_create .mx-card{padding:8px 10px;gap:5px;border-width:2px;}',
+  '#mxV_create .mx-lbl{font-size:10px;}',
+  '#mxV_create .mx-tiles{gap:8px;}',
+  '#mxV_create .mx-tiles button{flex-direction:row;justify-content:center;gap:8px;padding:6px 6px;}',
+  '#mxV_create .mx-tiles svg{width:30px;height:24px;margin:0;}',
+  '#mxV_create .mx-tiles b{font-size:14px;}',
+  '#mxV_create .mx-tiles span{display:none;}#mxV_create .mx-tiles span.mx-chips{display:flex;margin:0;}#mxV_create .mx-chips i{width:8px;height:16px;}',
+  '#mxV_create .mx-seg{border-top-width:3px;}#mxV_create .mx-seg button{height:32px;font-size:12px;}',
+  '#mxV_create .mx-teams span{font-size:10px;padding:2px 5px;}',
+  '#mxV_create .mx-hint{font-size:11px;line-height:1.25;}',
+  '#mxV_create .mx-ath input,#mxV_create .mx-ath select{height:38px;}#mxV_create .mx-ath input{font-size:19px;}',
+  '#mxV_create .mx-rbrow{padding-top:2px;}#mxV_create .mx-rb,#mxV_lobby .mx-rb,#mxV_end .mx-rb{width:84px;height:84px;}#mxV_create .mx-rb button,#mxV_lobby .mx-rb button,#mxV_end .mx-rb button{font-size:13px;letter-spacing:.06em;}',   /* 29-nov (Roberto): Seguir (crear sala) y Start (sala) iguales */
+  '#mxV_create .mx-err{min-height:0;}',
+  '#mxV_create .mx-hdr{height:44px;}#mxV_create .mx-seg button{height:30px;}',
+  /* 28-nov: nombre opcional de cada equipo (Crear sala) */
+  '#mpx .mx-tn{display:grid;grid-template-columns:1fr 1fr;gap:6px;}',
+  '#mpx .mx-tn input{width:100%;min-width:0;height:34px;border-radius:6px;border:2px solid #333;border-left:12px solid #333;background:#fff;color:#111;font:900 16px Arial,sans-serif;letter-spacing:.04em;text-transform:uppercase;padding:0 8px;-webkit-user-select:text;user-select:text;}',
+  '#mpx .mx-tn input::placeholder{color:#aaa;text-transform:uppercase;}',
+  /* 28-nov: CARRERA del entrenador que dirige (Grupos) */
+  '#mpx .mx-play.race{padding:0;background:#0b0b0b;color:#fff;}#mpx .mx-play.race .mx-top{display:none;}',
+  '#mpx .mx-play.race .mx-dir{align-items:stretch;justify-content:flex-start;gap:0;}',
+  '#mpx .mx-play.race #mxCd{background:rgba(0,0,0,.55);color:#fff;}',
+  '#mpx .mr{flex:1;min-height:0;display:flex;flex-direction:column;position:relative;}',
+  '#mpx .mr-top{height:50px;flex:none;background:#000;border-bottom:4px solid #b03020;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:0 12px;}',
+  '#mpx .mr-live{display:flex;align-items:center;gap:7px;font:900 12px Arial,sans-serif;letter-spacing:.16em;color:#fff;white-space:nowrap;}',
+  '#mpx .mr-live i{width:10px;height:10px;border-radius:50%;background:#e84030;box-shadow:0 0 8px #e84030;animation:mrpl 1s infinite;}',
+  '#mpx .mr-live.off i{background:#fff;box-shadow:none;animation:none;}',
+  '@keyframes mrpl{50%{opacity:.25}}@keyframes mrin{from{opacity:0}}',
+  '#mpx .mr-code{font:900 11px Arial,sans-serif;letter-spacing:.14em;color:#888;text-transform:uppercase;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;}',
+  '#mpx .mr-x{width:34px;height:34px;flex:none;border-radius:50%;background:#222;border:2px solid #444;color:#fff;font-size:15px;cursor:pointer;}',
+  '#mpx .mr-clk{flex:none;display:flex;flex-direction:column;align-items:center;padding:10px 0 8px;background:linear-gradient(#141414,#0b0b0b);}',
+  '#mpx .mr-clk small{font:900 10px Arial,sans-serif;letter-spacing:.22em;color:#888;}',
+  '#mpx .mr-clk b{font:900 54px Arial,sans-serif;font-variant-numeric:tabular-nums;line-height:1;margin-top:4px;color:#fff;text-shadow:0 0 18px rgba(232,64,48,.35);}',
+  '#mpx .mr-clk b span{font-size:22px;color:#aaa;margin-left:4px;}',
+  '#mpx .mr-meta{font:900 11px Arial,sans-serif;letter-spacing:.14em;color:#b03020;margin-top:4px;text-transform:uppercase;text-align:center;}',
+  '#mpx .mr-ln{flex:1;min-height:0;display:flex;padding:0 10px;position:relative;background:repeating-linear-gradient(90deg,#262626 0 2px,#2c2c2c 2px 5px);}',
+  '#mpx .mr-fin{position:absolute;left:10px;right:10px;top:36px;height:5px;background:#fff;box-shadow:0 0 10px rgba(255,255,255,.55);z-index:1;}',
+  '#mpx .mr-flag{position:absolute;left:0;right:0;top:16px;text-align:center;font:900 10px Arial,sans-serif;letter-spacing:.34em;color:#ddd;}',
+  '#mpx .mr-need{display:none;position:absolute;left:10px;right:10px;height:3px;background:#ffd34d;box-shadow:0 0 8px #ffd34d;z-index:1;}#mpx .mr-need span{position:absolute;right:0;top:-16px;font:900 10px Arial,sans-serif;letter-spacing:.1em;color:#ffd34d;}',
+  '#mpx .mr-st{position:absolute;left:10px;right:10px;bottom:60px;height:2px;background:rgba(255,255,255,.35);z-index:1;}',
+  '#mpx .mr-l{flex:1;min-width:0;position:relative;border-left:2px dashed rgba(255,255,255,.3);}#mpx .mr-l:last-child{border-right:2px dashed rgba(255,255,255,.3);}',
+  '#mpx .mr-trk{position:absolute;left:0;right:0;top:41px;bottom:62px;}',
+  '#mpx .mr-tr{position:absolute;bottom:0;left:50%;width:14px;margin-left:-7px;height:23px;border-radius:7px 7px 0 0;opacity:.85;}',
+  '#mpx .mr-tok{position:absolute;left:50%;bottom:0;margin-left:-23px;width:46px;height:46px;border-radius:50%;padding:3px;background:conic-gradient(#fff,#9a9a9a,#e8e8e8,#5a5a5a,#fff,#8a8a8a,#dcdcdc,#666,#fff);box-shadow:0 4px 10px rgba(0,0,0,.6);z-index:3;}',
+  '#mpx .mr-tok>div{width:100%;height:100%;border-radius:50%;display:flex;align-items:center;justify-content:center;font:900 17px Arial,sans-serif;box-shadow:inset 0 2px 4px rgba(255,255,255,.3),inset 0 -3px 6px rgba(0,0,0,.5);}',
+  '#mpx .mr-tok.lead{box-shadow:0 0 0 3px #ffd34d,0 0 18px #ffd34d;}#mpx .mr-tok.out>div{background:#333!important;color:#888!important;}',
+  '#mpx .mr-ft{position:absolute;left:0;right:0;bottom:8px;display:flex;flex-direction:column;align-items:center;gap:4px;}',
+  '#mpx .mr-pos{font:900 20px Arial,sans-serif;font-style:italic;letter-spacing:-.02em;color:#fff;}#mpx .mr-pos sup{font-size:11px;}#mpx .mr-pos.p1{color:#ffd34d;}',
+  '#mpx .mr-nm{max-width:96%;overflow:hidden;white-space:nowrap;font:900 10px Arial,sans-serif;letter-spacing:.04em;text-transform:uppercase;padding:2px 6px;border-radius:3px;border:2px solid #000;}',
+  '#mpx .mr-ln.n4 .mr-nm{font-size:9px;letter-spacing:0;padding:2px 3px;}',
+  '#mpx .mr-gap{position:absolute;top:50px;left:0;right:0;text-align:center;font:900 11px Arial,sans-serif;color:#aaa;z-index:2;}',
+  '#mpx .mr-gap.mr-pts{top:46px;line-height:1;}#mpx .mr-gap.mr-pts b{display:block;font:900 30px Arial,sans-serif;font-variant-numeric:tabular-nums;text-shadow:0 2px 6px rgba(0,0,0,.6);}#mpx .mr-gap.mr-pts small{display:block;font:900 9px Arial,sans-serif;letter-spacing:.14em;color:#ccc;margin-top:2px;}#mpx .mr-ln.n4 .mr-gap.mr-pts b{font-size:24px;}',
+  '#mpx .mr-ln.pts .mr-gap.mr-pts{top:8px;}#mpx .mr-ln.pts .mr-flag{top:58px;}#mpx .mr-ln.pts .mr-fin{top:76px;}#mpx .mr-ln.pts .mr-trk{top:81px;}',   /* puntos encima de la meta: la ficha no los tapa al llegar */
+  '#mpx .mr-l.out .mr-tr{opacity:.25;}#mpx .mr-l.out .mr-ft{opacity:.55;}',
+  '#mpx .mr-xo{display:none;position:absolute;left:50%;top:45%;transform:translate(-50%,-50%) rotate(-70deg);font:900 13px Arial,sans-serif;letter-spacing:.14em;color:#e84030;border:2px solid #e84030;padding:2px 6px;border-radius:3px;white-space:nowrap;z-index:4;background:rgba(0,0,0,.6);}#mpx .mr-l.out .mr-xo{display:block;}',
+  '#mpx .mr-tk{flex:none;height:44px;background:#000;border-top:4px solid #b03020;display:flex;align-items:center;gap:8px;padding:0 12px;overflow:hidden;}',
+  '#mpx .mr-tk em{font:900 10px Arial,sans-serif;letter-spacing:.16em;color:#b03020;font-style:normal;flex:none;}',
+  '#mpx .mr-tk span{font:900 14px Arial,sans-serif;letter-spacing:.06em;text-transform:uppercase;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;color:#fff;animation:mrin .35s;}',
+  '#mpx .mr-bn{position:absolute;inset:0;display:none;flex-direction:column;align-items:center;justify-content:center;gap:10px;z-index:10;background:rgba(0,0,0,.78);cursor:pointer;color:#fff;}',
+  '#mpx .mr-bn.on{display:flex;animation:mrin .4s 1s both;}',
+  '#mpx .mr-bn b{font:900 40px Arial,sans-serif;letter-spacing:.06em;text-transform:uppercase;text-align:center;line-height:1.05;margin-top:6px;}',
+  '#mpx .mr-bt{font:900 18px Arial,sans-serif;letter-spacing:.08em;color:#ddd;margin-bottom:6px;text-align:center;}',
+  '#mpx .mr-bl{width:70%;height:5px;background:#fff;box-shadow:0 0 12px rgba(255,255,255,.6);}',
+  '#mpx .mr-medal{width:96px;height:96px;border-radius:50%;padding:5px;background:conic-gradient(#fff,#9a9a9a,#e8e8e8,#5a5a5a,#fff,#8a8a8a,#dcdcdc,#666,#fff);box-shadow:0 0 0 4px #ffd34d,0 0 26px #ffd34d;}',
+  '#mpx .mr-medal div{width:100%;height:100%;border-radius:50%;display:flex;align-items:center;justify-content:center;font:900 36px Arial,sans-serif;font-style:italic;box-shadow:inset 0 2px 4px rgba(255,255,255,.3),inset 0 -3px 6px rgba(0,0,0,.5);}',
+  '#mpx .mr-tap{margin-top:18px;font:900 12px Arial,sans-serif;letter-spacing:.18em;color:#bbb;border:2px solid #555;border-radius:20px;padding:9px 16px;animation:mrpl 1.4s infinite;}',
+  /* 28-nov: RESULTADOS de Grupos (todos los equipos, compacto) */
+  '#mpx #mxV_end.grp{background:#0b0b0b;color:#fff;}',
+  '#mpx #mxV_end.grp .mx-pb{gap:6px;padding:8px 10px 12px;}',
+  '#mpx #mxV_end.grp #mxEndT{color:#fff;font-size:20px!important;letter-spacing:.12em;}',
+  '#mpx #mxV_end.grp #mxEndS{width:100%;color:#fff;}#mpx #mxV_end.grp #mxEndNet{color:#fff;}#mpx #mxV_end.grp .mx-rbrow{padding-top:2px;}',
+  '#mpx #mxTally{display:none;width:100%;margin-top:auto;padding-top:8px;border-top:1px solid #262626;flex-direction:column;align-items:center;gap:6px;}',
+  '#mpx #mxV_end.grp #mxTally{display:flex;}#mpx #mxV_end.grp .mx-rbrow{margin-top:0;}',
+  '#mpx .mq-tt{font:900 10px Arial,sans-serif;letter-spacing:.16em;color:#fff;text-transform:uppercase;}',
+  '#mpx .mq-tr{display:flex;gap:6px;justify-content:center;flex-wrap:wrap;}',
+  '#mpx .mq-tc{display:flex;align-items:center;gap:7px;background:#161616;border:2px solid #2a2a2a;border-left-width:8px;border-radius:8px;padding:3px 10px;}',
+  '#mpx .mq-tc span{font:900 11px Arial,sans-serif;letter-spacing:.08em;text-transform:uppercase;max-width:90px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}#mpx .mq-tc b{font:900 20px Arial,sans-serif;color:#fff;}',
+  '#mpx .mq-md{font:900 10px Arial,sans-serif;letter-spacing:.18em;color:#fff;text-transform:uppercase;}',
+  '#mpx .mq-lg{font:900 9px Arial,sans-serif;letter-spacing:.14em;color:#fff;margin-top:3px;}',
+  '#mpx .mq-ls{display:flex;flex-direction:column;gap:7px;width:100%;text-align:left;margin-top:6px;}',
+  '#mpx .mq-c{flex:none;border-radius:10px;overflow:hidden;background:#161616;border:2px solid #2a2a2a;border-left-width:10px;}',
+  '#mpx .mq-c.win{border-top-color:#ffd34d;border-right-color:#ffd34d;border-bottom-color:#ffd34d;box-shadow:0 0 14px rgba(255,211,77,.25);}',
+  '#mpx .mq-h{display:flex;align-items:center;gap:8px;padding:4px 10px;}#mpx .mq-h .mr-pos{font-size:22px;min-width:28px;}',
+  '#mpx .mq-w{flex:1;min-width:0;}#mpx .mq-w b{display:block;font:900 14px Arial,sans-serif;letter-spacing:.1em;text-transform:uppercase;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}#mpx .mq-w span{font:800 12px Arial,sans-serif;color:#fff;}',
+  '#mpx .mq-big{font:900 18px Arial,sans-serif;font-variant-numeric:tabular-nums;text-align:right;color:#fff;white-space:nowrap;}#mpx .mq-big small{display:block;font:800 10px Arial,sans-serif;letter-spacing:.1em;color:#fff;}',
+  '#mpx .mq-x{font:800 11px Arial,sans-serif;color:#fff;padding:0 10px 3px 14px;}',
+  '#mpx .mq-g{display:grid;grid-template-columns:1fr 1fr;grid-auto-flow:column;column-gap:14px;padding:2px 10px 4px 14px;border-top:1px solid #262626;}',
+  '#mpx .mq-p{display:flex;align-items:baseline;gap:7px;line-height:19px;white-space:nowrap;}#mpx .mq-p b{font:900 14px Arial,sans-serif;letter-spacing:.08em;color:#fff;min-width:38px;}#mpx .mq-p i{font:700 11px Arial,sans-serif;font-style:normal;color:#fff;font-variant-numeric:tabular-nums;}'
+  ,/* 30-nov (Roberto): Multi en FONDO BLANCO (en proyector con luz el negro apenas dejaba ver la carrera). Maqueta _maquetas/carrera-blanco-v1.html */
+  '#mpx .mx-play.race{background:#fff;color:#111;}#mpx .mx-play.race #mxCd{background:rgba(255,255,255,.6);color:#b03020;}',
+  '#mpx .mr-top{background:#fff;}#mpx .mr-live{color:#111;}#mpx .mr-live i{background:#e02020;box-shadow:none;}#mpx .mr-live.off i{background:#111;}',
+  '#mpx .mr-code{color:#444;}#mpx .mr-x{background:#111;border:0;color:#fff;}',
+  '#mpx .mr-clk{background:#fff;}#mpx .mr-clk small{color:#555;}#mpx .mr-clk b{color:#111;text-shadow:none;}#mpx .mr-clk b span{color:#555;}',
+  '#mpx .mr-ln{background:#f2f2f0;}#mpx .mr-fin{background:#111;height:6px;box-shadow:none;}#mpx .mr-flag{color:#111;}#mpx .mr-st{background:#999;}',
+  '#mpx .mr-l{border-left-color:#b9b9b9;}#mpx .mr-l:last-child{border-right-color:#b9b9b9;}',
+  '#mpx .mr-tr{width:16px;margin-left:-8px;border-radius:8px 8px 0 0;opacity:1;}#mpx .mr-l.out .mr-tr{opacity:.3;}',
+  '#mpx .mr-tok{box-shadow:0 3px 8px rgba(0,0,0,.35);}#mpx .mr-tok.lead{box-shadow:0 0 0 4px #d9a400,0 3px 10px rgba(0,0,0,.35);}',
+  '#mpx .mr-pos{color:#111;}#mpx .mr-pos.p1{color:#c08f00;}#mpx .mr-gap{color:#333;font-size:12px;}',
+  '#mpx .mr-gap.mr-pts b{text-shadow:none;}#mpx .mr-gap.mr-pts small{color:#333;}',
+  '#mpx .mr-need{background:#c08f00;box-shadow:none;}#mpx .mr-need span{color:#c08f00;}',
+  '#mpx .mr-xo{background:rgba(255,255,255,.85);color:#d02020;border-color:#d02020;}',
+  '#mpx .mr-tk{background:#fff;}#mpx .mr-tk span{color:#111;}',
+  '#mpx .mr-bn{background:rgba(255,255,255,.93);color:#111;}#mpx .mr-bt{color:#333;}#mpx .mr-bl{background:#111;box-shadow:none;}',
+  '#mpx .mr-medal{box-shadow:0 0 0 5px #d9a400,0 4px 14px rgba(0,0,0,.35);}#mpx .mr-tap{color:#333;border-color:#999;}',
+  '#mpx #mxV_end.grp{background:#fff;color:#111;}#mpx #mxV_end.grp .mx-hdr{background:#fff;}#mpx #mxV_end.grp .mx-hdr span,#mpx #mxV_end.grp .mx-bk{color:#444;}',
+  '#mpx #mxV_end.grp #mxEndT{color:#111;}#mpx #mxV_end.grp #mxEndS{color:#111;}#mpx #mxV_end.grp #mxEndNet{color:#555;}',
+  '#mpx .mq-md{color:#b03020;}#mpx .mq-lg{color:#555;}',
+  '#mpx .mq-c{background:#f5f5f3;border-color:#dcdcdc;}#mpx .mq-c.win{border-top-color:#d9a400;border-right-color:#d9a400;border-bottom-color:#d9a400;box-shadow:0 2px 10px rgba(217,164,0,.35);}',
+  '#mpx .mq-w span{color:#111;}#mpx .mq-big{color:#111;}#mpx .mq-big small{color:#111;}#mpx .mq-x{color:#111;}#mpx .mq-g{border-top-color:#e2e2e2;}',
+  '#mpx .mq-p b{color:#111;}#mpx .mq-p i{color:#333;}',
+  /* 2-dic (Roberto): pantallas de entrada, codigo, configurar y sala tambien en FONDO BLANCO */
+  '#mpx{background:#fff;}#mpx .mx-hdr{background:#fff;}#mpx .mx-hdr span{color:#444;}#mpx .mx-bk{color:#444;}',
+  '#mpx .mx-big{background:#fff;color:#111;border:2px solid #ddd;border-left:10px solid #b03020;border-top:2px solid #ddd;box-shadow:0 3px 8px rgba(0,0,0,.12);}#mpx .mx-big.alt{border-left-color:#111;border-top-color:#ddd;}#mpx .mx-big em{color:#555;}',
+  '#mpx .mx-chips2{display:flex;gap:3px;flex:none;}#mpx .mx-chips2 i{width:9px;height:28px;border-radius:3px;border:1.5px solid #333;display:block;}',
+  '#mpx .mx-card{background:#fafaf9;border:2px solid #ddd;color:#111;}',
+  '#mpx .mx-lbl{color:#555;text-align:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}',
+  '#mpx .mx-seg{border:2px solid #111;border-radius:7px;overflow:hidden;background:#fff;}#mpx .mx-seg button{color:#111;border-right:2px solid #111;}#mpx .mx-seg button:last-child{border-right:0;}#mpx .mx-seg button.on{background:#b03020;color:#fff;}',
+  '#mxV_create .mx-seg{border-top-width:2px;}',
+  '#mpx .mx-hint{color:#555;}#mpx .mx-note{color:#555;}#mpx .mx-mode{color:#b03020;}',
+  '#mpx .mx-two{display:grid;grid-template-columns:1fr 1fr;gap:8px;width:100%;}#mpx .mx-two>div{min-width:0;display:flex;flex-direction:column;gap:3px;}',
+  '#mpx .mx-spin{width:44px;height:44px;border-radius:50%;border:5px solid #eee;border-top-color:#b03020;animation:mxsp 1s linear infinite;}@keyframes mxsp{to{transform:rotate(360deg)}}',
+  '#mxV_lobby .mx-rbrow,#mxV_end .mx-rbrow{gap:16px;}#mxV_lobby .mx-rb .blk,#mxV_end .mx-rb .blk{font-size:11px;}',
+  '#mpx .mq-cp{width:auto;min-width:60%;border-collapse:collapse;font:900 12px Arial,sans-serif;color:#111;}#mpx .mq-cp th{font:900 9px Arial,sans-serif;letter-spacing:.12em;color:#555;text-transform:uppercase;padding:1px 8px;}#mpx .mq-cp td{padding:1px 8px;text-align:center;}#mpx .mq-cp td:first-child{text-align:left;letter-spacing:.06em;text-transform:uppercase;}',
+  '#mpx .mq-cpn{font:700 10px Arial,sans-serif;color:#555;}',
+  /* 14-dic (Roberto, maqueta _maquetas/multi-carrera-jugador-v2.html): LINEAS de la carrera en la fila de arriba del jugador (sin quitar sitio al juego) */
+  '#mpx .mx-top #mxWho{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}#mpx .mx-top #mxTime{flex:none;min-width:52px;text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums;}',
+  '#mpx #mxProg.ln{flex:1 1 0;min-width:110px;height:24px;margin:-1px 0;display:flex;flex-direction:column;justify-content:center;gap:3px;border-right:3px double #111;padding-right:1px;}',
+  /* marcador por media (21-dic) */
+  '#mpx .mx-play.med #mxWho,#mpx .mx-play.med #mxTime{display:none;}#mpx .md{position:relative;flex:1 1 0;height:24px;margin:-1px 0;}',
+  '#mpx .md-t{position:absolute;top:0;height:100%;border-radius:6px;display:flex;align-items:center;justify-content:center;gap:6px;white-space:nowrap;font-variant-numeric:tabular-nums;transition:left .55s cubic-bezier(.3,.8,.4,1);}',
+  '#mpx .md-t b{font:900 19px Arial,sans-serif;line-height:1;}#mpx .md-t sup{font-size:.6em;line-height:0;}#mpx .md-t span{font:400 13px Arial,sans-serif;line-height:1;}#mpx .md.n4 .md-t{gap:4px;}',
+  '#mpx .md-t.yo::after{content:"";position:absolute;left:0;right:0;bottom:-6px;height:3px;border-radius:3px;background:#111;}#mpx .md-t.out{opacity:.35;}',
+  '#mpx .md-h{flex:none;text-align:center;font:900 11px Arial,sans-serif;letter-spacing:.2em;color:#555;padding:14px 0 10px;}',
+  '#mpx .md.big{flex:0 1 230px;min-height:150px;height:230px;margin:0 12px;}#mpx .md.big .md-t{flex-direction:column;gap:9px;border-radius:12px;}#mpx .md.big .md-t.l1{outline:5px solid #e0a800;outline-offset:-1px;z-index:1;}',
+  '#mpx .md.big b{font-size:54px;}#mpx .md.big span{font-size:24px;}#mpx .md.big em{font:900 12px Arial,sans-serif;text-transform:uppercase;max-width:96%;overflow:hidden;text-overflow:ellipsis;}#mpx .md.big small{font:700 11px Arial,sans-serif;opacity:.85;}#mpx .md.big.n4 b{font-size:42px;}#mpx .md.big.n4 span{font-size:20px;}#mpx .md.big.n4 em{font-size:10px;}',
+  '#mpx .md-u{flex:1 1 0;min-height:0;overflow:hidden;margin:16px 16px 0;display:flex;flex-direction:column;gap:8px;color:#111;font:700 14px Arial,sans-serif;}#mpx .md-u div{display:flex;align-items:center;gap:8px;}#mpx .md-u u{width:14px;height:14px;border-radius:4px;flex:none;}#mpx .md-u b{margin-left:auto;}',
+  '#mpx .md-tie{margin:6px 0 2px;padding:8px 10px;border:2px solid #111;border-radius:8px;text-align:center;font:900 14px Arial,sans-serif;line-height:1.35;color:#111;}@media (prefers-reduced-motion:reduce){#mpx .md-t{transition:none;}}',
+  '#mpx #mxProg.ln>span{display:block;position:relative;height:6px;border-radius:9px;background:#e4e4e1;}#mpx #mxProg.ln.n2{gap:5px;}#mpx #mxProg.ln.n2>span{height:8px;}#mpx #mxProg.ln.n4{gap:2px;}#mpx #mxProg.ln.n4>span{height:4px;}',
+  '#mpx #mxProg.ln i{display:block;position:absolute;left:0;top:0;bottom:0;min-width:6px;border-radius:9px;transition:width .5s cubic-bezier(.3,.8,.4,1);}#mpx #mxProg.ln .out{opacity:.35;}',
+  /* 14-dic: MARCADOR DEL PARTIDO. Amarillo = SOLO lo ya ganado (set o partido). Puede ganar el set = negro; puede ganar el partido = rojo */
+  '#mpx .mb{width:100%;border-radius:12px;overflow:hidden;border:3px solid #111;background:#fff;color:#111;text-align:center;}',
+  '#mpx .mb-h{background:#111;color:#fff;display:flex;justify-content:space-between;align-items:center;gap:8px;padding:7px 11px;font:900 15px Arial,sans-serif;}#mpx .mb-h small{font:700 11px Arial,sans-serif;color:#d5d5d5;}',
+  '#mpx .mb table{width:100%;border-collapse:separate;border-spacing:0;table-layout:fixed;margin:0;}',
+  '#mpx .mb th{font:900 11px Arial,sans-serif;letter-spacing:0;text-transform:none;padding:6px 1px 5px;color:#777;background:#f4f4f1;border:0;border-bottom:2px solid #ddd;text-align:center;}#mpx .mb th.nm{width:29%;}',
+  '#mpx .mb td{height:44px;padding:0;text-align:center;font:900 22px Arial,sans-serif;color:#111;background:#fff;border:0;border-bottom:1px solid #e2e2de;font-variant-numeric:tabular-nums;}#mpx .mb tr:last-child td{border-bottom:0;}',
+  '#mpx .mb td.nm div{display:flex;align-items:center;height:44px;padding:0 4px 0 7px;border-left:9px solid #111;font:900 14px Arial,sans-serif;text-align:left;}#mpx .mb td.nm span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}#mpx .mb td.nm div.lg{font-size:11.5px;letter-spacing:-.02em;padding-left:5px;}',
+  '#mpx .mb td.pas{color:#8f8f8a;background:#fafaf8;}#mpx .mb td.fut{color:#c9c9c4;background:#fafaf8;}',
+  '#mpx .mb th.act{background:#b03020;color:#fff;border-bottom-color:#b03020;font-size:12px;}#mpx .mb td.act{font-size:30px;border-left:3px solid #b03020;border-right:3px solid #b03020;}#mpx .mb tr:last-child td.act{border-bottom:3px solid #b03020;}',
+  '#mpx .mb th.tot{color:#111;background:#e6e6e2;}#mpx .mb td.tot{background:#efefeb;font-size:28px;}',
+  '#mpx .mb td.win{background:#ffd34d;color:#111;font-size:30px;}#mpx .mb tr.ch td.nm,#mpx .mb tr.ch td.tot{background:#ffd34d;}',
+  '#mpx .mb tr.sp td.nm,#mpx .mb tr.sp td.act{background:#111;color:#fff;animation:mbpu 1s ease-in-out infinite;}#mpx .mb tr.mp td.nm,#mpx .mb tr.mp td.act,#mpx .mb tr.mp td.tot{background:#e02020;color:#fff;animation:mbpu .8s ease-in-out infinite;}@keyframes mbpu{50%{box-shadow:inset 0 0 0 3px #fff;}}',
+  '#mpx .mb-a{font:900 14px Arial,sans-serif;padding:9px 8px;background:#f4f4f1;border-top:2px solid #111;}#mpx .mb-a.sp{background:#111;color:#fff;}#mpx .mb-a.mp{background:#e02020;color:#fff;}#mpx .mb-a.win{background:#ffd34d;color:#111;font-size:17px;}',
+  '#mpx .mr-bn .mb{max-width:400px;margin:4px 0;}#mpx .mr-bn.bd{padding:12px;gap:8px;overflow:auto;justify-content:safe center;}#mpx .mr-bn.bd .mr-medal{width:76px;height:76px;flex:none;}#mpx .mr-bn.bd .mr-medal div{font-size:29px;}#mpx .mr-bn.bd b.mr-w{font-size:32px;}#mpx .mr-bn.bd .mr-bt{font-size:15px;margin:0;}#mpx .mr-bn.bd .mr-bl{display:none;}#mpx .mr-bn.bd .mr-tap{margin-top:6px;}',
+  '#mpx .mr-bw{display:flex;flex-direction:column;align-items:center;gap:8px;flex:none;}',
+  '@media (min-width:700px){#mpx .mr-bn .mb{max-width:620px;}#mpx .mr-bn .mb td,#mpx .mr-bn .mb td.nm div{height:72px;}#mpx .mr-bn .mb td{font-size:34px;}#mpx .mr-bn .mb td.act,#mpx .mr-bn .mb td.win{font-size:48px;}#mpx .mr-bn .mb td.tot{font-size:44px;}#mpx .mr-bn .mb td.nm div{font-size:20px;}#mpx .mr-bn .mb td.nm div.lg{font-size:17px;}#mpx .mr-bn .mb th{font-size:14px;}#mpx .mr-bn .mb-h{font-size:19px;}#mpx .mr-bn .mb-a{font-size:19px;}}',
+  '@media (min-width:700px) and (orientation:landscape){#mpx .mr-bn.bd{flex-direction:row;gap:28px;padding:20px;}#mpx .mr-bn.bd .mb{flex:1 1 0;max-width:760px;}#mpx .mr-bw{width:240px;}#mpx .mr-bn.bd .mr-tap{position:absolute;left:50%;bottom:18px;transform:translateX(-50%);margin:0;}}',
+  '#mpx #mxV_end.ef1 #mxEndNet,#mpx #mxV_end.ef1 .mq-lg,#mpx #mxV_end.ef2 .mq-g.oth{display:none;}#mpx #mxV_end.ef3 #mxTally{position:sticky;bottom:-12px;z-index:3;background:#fff;padding:6px 0 12px;}',
+  '@media (prefers-reduced-motion:reduce){#mpx .mb td{animation:none!important;}#mpx #mxProg.ln i{transition:none;}}',
+  '#mpx #mxTally{border-top-color:#e2e2e2;}#mpx .mq-tt{color:#111;}#mpx .mq-tc{background:#f5f5f3;border-color:#dcdcdc;}#mpx .mq-tc b{color:#111;}'
+  ].join('');
+  document.head.appendChild(s);
+}
+function hdr(back,title){ return '<div class="mx-hdr"><button type="button" class="mx-bk" data-a="'+back+'">&#8592; '+(back==='exit'?'Inicio':'Multi')+'</button><span>'+esc(title)+'</span></div>'; }
+function build(){
+  if(M.built) return; M.built=true; css();
+  var el=document.createElement('div'); el.id='mpx';
+  el.innerHTML=
+   '<div class="mx-v" id="mxV_menu">'+hdr('exit',A().name||'')+'<div class="mx-pb">'
+    +'<div class="mx-ttl" style="margin-top:14px">Multi<small>Varios m&oacute;viles &middot; un ejercicio</small></div>'
+    +'<div class="mx-big2"><button type="button" class="mx-big" data-a="egrp"><span class="mx-chips2"><i style="background:#b03020"></i><i style="background:#1f5fbf"></i><i style="background:#1e8a3c"></i><i style="background:#f4f4f2"></i></span><span><b>Multi-Grupos</b><em>Equipos en carrera</em></span></button>'
+    +(A().grpOnly?'':'<button type="button" class="mx-big alt" data-a="eind"><span class="mx-chips2"><i style="background:#111"></i><i style="background:#111"></i><i style="background:#111"></i></span><span><b>Multi-Indi</b><em>Un deportista &middot; varios m&oacute;viles</em></span></button>')+'</div>'
+    +'<div style="display:none"><button type="button" class="mx-big" data-a="create"><span class="mx-ic"><svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="7" r="3.5"/><path d="M5 21c0-4 3-6.5 7-6.5s7 2.5 7 6.5"/><path d="M19 3l2 2-2 2" stroke="#e0533a"/></svg></span><span><b>Crear sala</b><em>Soy el entrenador: elijo el ejercicio y doy los c&oacute;digos</em></span></button>'
+    +'<button type="button" class="mx-big alt" data-a="join"><span class="mx-ic"><svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" aria-hidden="true"><rect x="7" y="2.5" width="10" height="19" rx="2"/><path d="M10 18h4"/><path d="M2 12h6M5 9l3 3-3 3" stroke="#e0533a"/></svg></span><span><b>Unirme</b><em>Tengo un c&oacute;digo de sala o de equipo</em></span></button></div>'
+    +'<div class="mx-err" id="mxMenuMsg"></div><div class="mx-note">Todos los m&oacute;viles necesitan conexi&oacute;n (datos o la misma wifi).</div></div></div>'
+   +'<div class="mx-v" id="mxV_admin">'+hdr('menu','Administrador')+'<div class="mx-pb">'
+    +'<div class="mx-ttl" style="font-size:24px;margin-top:8px">C&oacute;digo<small>Solo el administrador puede crear salas</small></div>'
+    +'<label class="mx-otp"><input id="mxAdm" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="4" autocomplete="new-password" aria-label="C&oacute;digo de administrador"><span></span><span></span><span></span><span></span></label>'
+    +'<div class="mx-p" style="font-size:12px">Se pide una sola vez en este m&oacute;vil.</div>'
+    +'<div class="mx-err" id="mxAdmErr"></div><div class="mx-rbrow"><div class="mx-rb"><button type="button" class="blk" data-a="doadmin">Entrar</button></div></div></div></div>'
+   +'<div class="mx-v" id="mxV_create">'+hdr('menu','Configurar sala')+'<div class="mx-pb" id="mxCreate"></div></div>'
+   +'<div class="mx-v" id="mxV_wait">'+hdr('menu','Multi-Grupos')+'<div class="mx-pb" style="justify-content:center"><div class="mx-spin"></div><div class="mx-ttl" style="font-size:22px">Sala cerrada<small>Esperando al entrenador</small></div><div id="mxWaitTeam" style="width:100%;max-width:240px"></div><div class="mx-hint">Entrar&aacute;s en cuanto el entrenador abra la sala de esta app. No hace falta volver a escribir nada.</div></div></div>'
+   +'<div class="mx-v" id="mxV_join">'+hdr('menu','Unirme')+'<div class="mx-pb">'
+    +'<div class="mx-ttl" style="font-size:26px;margin-top:8px">C&oacute;digo<small id="mxCodeSub">Del entrenador o de tu equipo</small></div>'
+    +'<label class="mx-otp"><input id="mxCode" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="4" autocomplete="off" enterkeyhint="go" aria-label="C&oacute;digo"><span></span><span></span><span></span><span></span></label>'
+    +'<button type="button" class="mx-go" data-a="dojoin">Entrar</button><div class="mx-err" id="mxJoinErr"></div>'
+    +'<div class="mx-card" id="mxIniCard"><div class="mx-lbl">Tus iniciales</div><div class="mx-ath" style="justify-content:center"><input id="mxIni" type="text" maxlength="3" placeholder="INI" autocomplete="off" enterkeyhint="go" style="width:150px;font-size:26px"></div><div class="mx-hint">Solo hacen falta si juegas en un equipo.</div></div></div></div>'
+   +'<div class="mx-v" id="mxV_lobby">'+hdr('leave','Sala')+'<div class="mx-pb">'
+    +'<div class="mx-p" id="mxLCodeL">C&oacute;digo de la sala</div><div class="mx-code" id="mxLCode"></div><div class="mx-h" id="mxLHead"></div><div class="mx-mode" id="mxLMode"></div>'
+    +'<div id="mxLList" style="display:flex;flex-direction:column;align-items:center;gap:8px;width:100%"></div><div class="mx-p" id="mxLInfo"></div>'
+    +'<div class="mx-rbrow"><div class="mx-rb" id="mxZeroW"><button type="button" class="blk" data-a="zero">De cero</button></div><div class="mx-rb" id="mxStartW"><button type="button" class="red" id="mxStart" data-a="start">Start</button></div></div></div></div>'
+   +'<div class="mx-v" id="mxV_play"><div class="mx-play" id="mxPlay"><div class="mx-top"><span id="mxWho"></span><span id="mxProg"></span><span id="mxTime">0.0 s</span><button type="button" id="mxStop" data-a="stop" aria-label="Parar">&#10005;</button></div>'
+    +'<div class="mx-stage" id="mxStage"></div><div class="mx-dir" id="mxDir"></div><div id="mxCd"></div></div></div>'
+   +'<div class="mx-v" id="mxV_end">'+hdr('leave','Resultado')+'<div class="mx-pb"><div class="mx-h" id="mxEndT" style="font-size:24px"></div><div class="mx-p" id="mxEndS"></div><table class="mx-tab" id="mxEndTab"></table><div class="mx-p" id="mxEndNet" style="font-size:12px"></div>'
+    +'<div id="mxTally"></div><div class="mx-rbrow"><div class="mx-rb" id="mxZeroE"><button type="button" class="blk" data-a="zero">De cero</button></div><div class="mx-rb" id="mxAgainW"><button type="button" class="red" data-a="start">Start</button></div></div></div></div>';
+  document.body.appendChild(el);
+  el.addEventListener('click', onClick);
+  var c=q('mxCode');
+  c.addEventListener('input', function(){ this.value=this.value.replace(/\D/g,'').slice(0,4); otp(); if(this.value.length===4 && !q('mxIni').value){ try{ q('mxIni').focus(); }catch(e){} } });   /* con las iniciales ya puestas se queda aqui: Entrar esta justo debajo */
+  [c, q('mxIni')].forEach(function(el){ el.addEventListener('keydown', function(e){ if(e.key==='Enter'){ e.preventDefault(); join(); } }); });   /* tecla Ir/Intro del teclado = Entrar */
+  c.addEventListener('focus',otp); c.addEventListener('blur',otp);
+  var ad=q('mxAdm'); ad.addEventListener('input', function(){ this.value=this.value.replace(/\D/g,'').slice(0,4); otp(); msg('mxAdmErr',''); if(this.value.length===4 && M.view==='admin') admin(); });   /* 4-dic: el gestor de contrasenas lo rellenaba solo al abrir Multi y saltaba a Configurar sala */ ad.addEventListener('focus',otp); ad.addEventListener('blur',otp);
+  q('mxIni').addEventListener('input', function(){ this.value=this.value.toUpperCase().replace(/[^A-Z]/g,'').slice(0,3); });
+  window.addEventListener('resize', function(){ if(M.view==='play' && A().resize) try{ A().resize(q('mxStage')); }catch(e){} });
+  q('mxPlay').addEventListener('pointerdown', function(){ M.lastTap=performance.now(); if(M.armed) M.armed(); }, true);   /* 4-dic: ultimo toque en este movil (anti-trampa) */
+}
+function otp(){ var ls=document.querySelectorAll('#mpx .mx-otp'), j, i; for(j=0;j<ls.length;j++){ var inp=ls[j].querySelector('input'), v=(inp.value||'').slice(0,4), sp=ls[j].querySelectorAll('span'), hid=(inp.type==='password'); for(i=0;i<sp.length;i++){ sp[i].textContent=v.charAt(i)?(hid?'\u25CF':v.charAt(i)):''; sp[i].classList.toggle('cur', i===Math.min(v.length,3) && document.activeElement===inp); } } }
+function view(v){ M.view=v; var vs=document.querySelectorAll('#mpx .mx-v'), i; for(i=0;i<vs.length;i++) vs[i].style.display=(vs[i].id==='mxV_'+v)?'flex':'none'; }
+function msg(id,t){ var e=q(id); if(e) e.textContent=t||''; }
+function onClick(e){
+  ac();
+  var b=e.target.closest?e.target.closest('[data-a],[data-k]'):null; if(!b) return;
+  var k=b.getAttribute('data-k');
+  if(k){ var v=b.getAttribute('data-v'); if(k==='kind'){ M.kind=v; defaults(); } else if(k==='nT') M.nT=+v; else if(k==='role') M.role0=v; else if(k==='cg') M.cg=+v; else if(k==='cs') M.cs=+v; else if(k==='fresh') M.fresh=v; else if(k==='dm'){ M.dm=v; if(v==='duel') M.nT=2; } else if(k==='el') M.el=+v; else M.cfg[k]=v; drawCreate(); return; }
+  var a=b.getAttribute('data-a');
+  if(a==='exit') return exit();
+  if(a==='menu'){ waitOff(); msg('mxMenuMsg',''); return view('menu'); }
+  if(a==='egrp' || a==='eind'){ entry(a==='egrp'?'grp':'ind'); return; }
+  if(a==='zero') return zero();
+  if(a==='create'){ if(!isAdmin()){ q('mxAdm').value=''; msg('mxAdmErr',''); view('admin'); otp(); try{ q('mxAdm').focus(); }catch(_){} return; } defaults(); drawCreate(); return view('create'); }
+  if(a==='doadmin') return admin();
+  if(a==='join'){ entry('grp'); return; }
+  if(a==='joinOld'){ msg('mxJoinErr',''); var sc=codeLoad(); if(sc && !q('mxCode').value) q('mxCode').value=sc; view('join'); otp(); try{ q('mxCode').focus(); }catch(_){} return; }   /* codigo de hoy ya guardado (de esta u otra app) */
+  if(a==='docreate') return create();
+  if(a==='dojoin') return join();
+  if(a==='start'){ if(M.view==='lobby' && !M.canStart){ var li=q('mxLInfo'); li.style.color='#b03020'; sndFail(); return; } return start(); }
+  if(a==='stop') return stopGame();
+  if(a==='leave') return leave();
+  if(a==='move') return move(b.getAttribute('data-sid'));
+  if(a==='kick') return kick(b.getAttribute('data-sid'));
+  if(a==='dsel') return dsel(b.getAttribute('data-sid'));
+  if(a==='dshuf') return dshuf();
+  if(a==='dlobby'){ if(M.role==='coach') T().tx(M.code,function(r){ return (r && r.state==='end')?toLobby(r):null; }).catch(function(){}); return; }   /* duelos: volver a la sala para emparejar de nuevo */
+  if(a==='results'){ if(M.rc) M.rc.seen=true; if(M.d && M.d.state==='end') end(M.d); return; }
+}
+function admin(){
+  if(M.view!=='admin') return;
+  var v=(q('mxAdm').value||'').replace(/\D/g,'');
+  if(v.length!==4){ msg('mxAdmErr','Escribe el c\u00f3digo de 4 cifras.'); return; }
+  sha('rds-multi-admin:'+v).then(function(h){
+    if(h!==ADMIN_H){ msg('mxAdmErr','C\u00f3digo incorrecto.'); q('mxAdm').value=''; otp(); return; }
+    try{ localStorage.setItem('rds_mp_admin',h); }catch(e){}
+    defaults(); drawCreate(); view('create');
+  }).catch(function(){ msg('mxAdmErr','Este navegador no puede comprobar el c\u00f3digo.'); });
+}
+/* ---------- 2-dic (Roberto): ENTRADA NUEVA. Multi-Grupos / Multi-Indi -> directamente el CODIGO: el del administrador lleva a configurar la
+   sala; el de un equipo (o estacion) entra. Los jugadores solo pueden entrar cuando el administrador ha ABIERTO la sala de esa app (d.open);
+   mientras tanto esperan en "Sala cerrada" y entran solos. Volver a entrar (bateria, app cerrada): el movil recuerda su identidad en esa
+   sala (rds_mp_me_<app>) y vuelve a SU equipo/estacion, tambien a mitad de partida. ---------- */
+function entry(kind){
+  M.entry=kind; msg('mxJoinErr','');
+  var hs=document.querySelector('#mxV_join .mx-hdr span'); if(hs) hs.textContent=kind==='grp'?'Multi-Grupos':'Multi-Indi';
+  q('mxCodeSub').textContent=kind==='grp'?'Del entrenador o de tu equipo':'Del entrenador o de la sala';
+  q('mxIniCard').style.display=kind==='grp'?'':'none';
+  var sc=codeLoad(); if(kind==='grp' && sc && !q('mxCode').value) q('mxCode').value=sc;
+  view('join'); otp(); try{ q('mxCode').focus(); }catch(_){}
+}
+function meKey(){ return 'rds_mp_me_'+(A().id||'app'); }
+function meLoad(room){ if(local()) return ''; try{ var o=JSON.parse(localStorage.getItem(meKey())||'null'); return (o && o.room===room && o.d===dayKey())?String(o.sid||''):''; }catch(e){ return ''; } }
+function meSave(room){ if(local()) return; try{ localStorage.setItem(meKey(), JSON.stringify({room:room, sid:M.sid, d:dayKey()})); }catch(e){} }
+function meUse(room){ var v=meLoad(room); if(v){ M.sid=v; try{ sessionStorage.setItem('rds_mp_sid',v); }catch(e){} } }
+function waitOff(){ if(M.waitUn){ try{ M.waitUn(); }catch(e){} M.waitUn=null; } }
+function adminEnter(){
+  try{ localStorage.setItem('rds_mp_admin',ADMIN_H); }catch(e){}
+  M.kind=M.entry; M.fresh='new'; defaults(); drawCreate(); view('create'); q('mxCode').value=''; otp();
+  if(M.kind==='grp') T().tx('g'+dayBase(),function(d){ return (d && d.open)?{open:false}:null; }).catch(function(){});   /* mientras se configura, nadie entra */
+}
+/* 17-dic: volver a la sala guarda antes el resultado del juego que acaba de terminar (hasta ahora se perdia: solo se apuntaba al pulsar Start) */
+function toLobby(r){ var u={state:'lobby'}; if(r.kind!=='grp') return u; if(isElim(r)) u.elim=elSave(elNow(r)); else if(r.comp){ u.sc=scNow(r); delete u.sc.zr; } return u; }
+function zero(){   /* De cero: mismos jugadores, marcador (juegos, sets) a cero */
+  if(M.role!=='coach') return;
+  T().tx(M.code,function(d){ if(!d || (d.state!=='lobby' && d.state!=='end')) return null; var z=scFresh(); z.zr=d.round||0; var uz={sc:z, wins:{}, played:0}; if(isElim(d)){ uz.elim=elFresh(d.elim.lim); uz.elim.zr=d.round||0; } if(isDuel(d)) uz['dm.w']={}; return uz; })   /* zr: el juego que acaba de terminar ya no cuenta */.then(function(){ var li=q('mxLInfo'); if(li){ li.style.color='#1e8a3c'; li.textContent='Marcador a cero'; } var tl=q('mxTally'); if(tl && M.view==='end') tl.innerHTML='<div class="mq-tt" style="color:#1e8a3c">Marcador a cero</div>'; }).catch(function(){});
+}
+/* ---------- entrar / salir ---------- */
+function homeIni(){ var e=q('user-ini-input')||q('user-name-input')||document.querySelector('input[placeholder="INI"]'); return ((e&&e.value)||'').toUpperCase().replace(/[^A-Z]/g,'').slice(0,3); }
+function homeSport(){ return q('user-sport-select')||document.querySelector('select[id*="sport"]'); }
+window.mpEnter=function(){
+  if(!A()){ alert('Multi no disponible en esta app.'); return; }
+  build(); M.sid=sidGet();
+  var ov=q('mpx'); ov.style.display='flex'; document.body.style.overflow='hidden';
+  msg('mxMenuMsg',''); q('mxAdm').value=''; view('menu');
+  var hi=homeIni(); if(!q('mxIni').value) q('mxIni').value=hi;
+  try{ if(navigator.wakeLock) navigator.wakeLock.request('screen').then(function(w){ M.wl=w; }).catch(function(){}); }catch(e){}
+};
+function exit(){ quit(); waitOff(); detach(); q('mpx').style.display='none'; document.body.style.overflow=''; try{ if(M.wl) M.wl.release(); }catch(e){} M.wl=null; if(A().onExit) try{ A().onExit(); }catch(e){} }
+function detach(){ axOff(); if(M.wdIv){ clearInterval(M.wdIv); M.wdIv=0; } if(M.goTo){ clearTimeout(M.goTo); M.goTo=0; } if(M.unsub){ try{ M.unsub(); }catch(e){} M.unsub=null; } timers(); endTurn(); M.on=false; M.d=null; M.code=''; M.role=''; M.lastRound=-1; M.idleKey=''; M.rc=null; }
+function timers(){ if(M.cdIv){ clearInterval(M.cdIv); M.cdIv=0; } if(M.tickIv){ clearInterval(M.tickIv); M.tickIv=0; } q('mxCd') && (q('mxCd').style.display='none'); }
+function leave(){ quit(); detach(); view('menu'); }
+/* 3-dic (Roberto: "si se sale de multi, ya esta: todo borrado"). SALIR: el entrenador BORRA la sala (todos fuera); un jugador o estacion
+   se QUITA de la sala tambien a mitad de partida (su equipo sigue; si era su turno pasa a un companero; si el equipo se queda sin nadie,
+   queda fuera). El entrenador tambien puede quitar a cualquiera en la sala (la X de cada nombre). */
+function quit(){ var c=M.code, sid=M.sid, tr=T(); if(!c) return; if(M.role==='coach'){ tr.del(c).catch(function(){}); [RD,'_p1','_p2','_p3','_p4'].forEach(function(x,i){ if(x===RD || c.charAt(0)==='g') tr.del(c+x).catch(function(){}); }); } else tr.tx(c,function(d){ return dropUpd(d,sid); }).catch(function(){}); }
+function dropUpd(r,sid,rep){   /* update para quitar a sid (rep: quien le sustituye, al volver a entrar con las mismas iniciales) */
+  var u={}; if(!r) return null;
+  var playing=(r.state==='play' || r.state==='count');
+  if(r.kind!=='grp'){
+    if(!r.st || !r.st[sid]) return null; u['st.'+sid]='__DEL__';
+    if(playing && r.active===sid){ var os=stations(r).filter(function(x){ return x!==sid; }); if(os.length) u.active=os[Math.floor(Math.random()*os.length)]; else { u.state='end'; u.end={r:'stop', at:'__TS__'}; } }
+    return u;
+  }
+  if(!r.pl || !r.pl[sid]) return null;
+  u['pl.'+sid]='__DEL__';
+  if(isDuel(r)){ if(r.ps && r.ps[sid]) u['ps.'+sid+'.gone']=true; return u; }
+  var t=r.pl[sid].t, R=r.tm&&r.tm[t];
+  if(playing && R && !R.out){
+    var rest=members(r,t).filter(function(x){ return x!==sid; }); if(rep) rest.push(rep);
+    if(!rest.length){ u[TP(r,t)+'out']=true; var alive=teamsIn(r).filter(function(x){ return x!==t && !(r.tm[x]||{}).out; }); if(!isEnd() && alive.length<=1){ u.state='end'; u.win=alive.length?alive[0]:0; u.end={r:'last', at:'__TS__'}; } }
+    else if(R.active===sid){ u[TP(r,t)+'active']=rep||rest[Math.floor(Math.random()*rest.length)]; u[TP(r,t)+'try']=(R.try||0)+1; }
+  }
+  return u;
+}
+function kick(sid){ if(M.role!=='coach' || !sid) return; M.dsel=''; T().tx(M.code,function(d){ return dropUpd(d,sid); }).catch(function(){}); }
+/* ---------- crear sala ---------- */
+function defaults(){ if(A().grpOnly) M.kind='grp'; var o=A().opts(M.kind)||[], cfg={}; o.forEach(function(r){ cfg[r.k]=String(r.def!=null?r.def:r.items[0][0]); }); M.cfg=cfg; }
+function seg(k,items,cur){ return '<div class="mx-seg">'+items.map(function(it){ return '<button type="button" data-k="'+k+'" data-v="'+esc(it[0])+'" class="'+(String(cur)===String(it[0])?'on':'')+'">'+esc(it[1])+'</button>'; }).join('')+'</div>'; }
+function drawCreate(){
+  var g=M.kind==='grp', h='', t, o=A().opts(M.kind)||[];
+  var keepIni=q('mxAthIni')?q('mxAthIni').value:homeIni(), keepSp=q('mxAthSp')?q('mxAthSp').value:((homeSport()||{}).value||'');
+  var hs0=document.querySelector('#mxV_create .mx-hdr span'); if(hs0) hs0.textContent=(g?'Multi-Grupos':'Multi-Indi')+' · Configurar';   /* 4-dic (Roberto): el tipo es el que se eligio al pulsar MULTI; aqui no se vuelve a elegir */
+  if(g) h+='<div class="mx-card"><div class="mx-lbl">Formato</div>'+seg('dm',[['race',isPts()?'Equipos':'Carrera'],['duel','1 contra 1'],['elim','Eliminación']].filter(function(x){ return x[0]!=='duel' || !isEnd(); }),(isEnd() && M.dm==='duel')?'race':M.dm)+(M.dm==='elim'?'<div class="mx-hint">'+(isPts()?'Se juega por equipos. ':'Se juega como la carrera. ')+elRule(M.el)+'</div><div class="mx-lbl">Pierde el equipo que se queda</div>'+seg('el',[['1','Con 1 jugador'],['0','Sin jugadores']],M.el):'')+((M.dm==='duel' && !isEnd())?'<div class="mx-hint">Dos equipos. Cada jugador se enfrenta a uno del otro equipo, todos a la vez y cada uno en su m&oacute;vil. Gana el juego el equipo con m&aacute;s duelos. Si empatan, '+(isPts()?'se compara al que menos puntos tiene de cada equipo y gana el que tenga m&aacute;s':'decide el m&aacute;s lento de cada equipo: gana el equipo cuyo m&aacute;s lento sea m&aacute;s r&aacute;pido')+'.</div>':'')+'</div>';   /* 3-dic: duelos */
+  h+='<div class="mx-card">';
+  var du=g && M.dm==='duel' && !isEnd(); if(du) M.nT=2;
+  if(g){ h+='<div class="mx-lbl">Equipos &middot; nombre opcional</div>'+seg('nT',du?[['2','2']]:[['2','2'],['3','3'],['4','4']],M.nT)+'<div class="mx-tn">'; for(t=1;t<=M.nT;t++) h+='<input type="text" data-tn="'+t+'" maxlength="10" autocomplete="off" placeholder="'+TEAMS[t].n+'" value="'+esc(M.tn[t]||'')+'" style="border-left-color:'+(t===4?'#d0d0d0':TEAMS[t].c)+'" aria-label="Nombre del equipo '+TEAMS[t].n+'">'; h+='</div>'; }
+  var oo=o.slice(); while(oo.length){ var r1=oo.shift(), r2=(oo.length && r1.items.length<=3 && oo[0].items.length<=3)?oo.shift():null;   /* dos opciones cortas en la misma fila */
+    if(r2) h+='<div class="mx-two"><div><div class="mx-lbl">'+esc(r1.label)+'</div>'+seg(r1.k,r1.items,M.cfg[r1.k])+'</div><div><div class="mx-lbl">'+esc(r2.label)+'</div>'+seg(r2.k,r2.items,M.cfg[r2.k])+'</div></div>';
+    else h+='<div class="mx-lbl">'+esc(r1.label)+'</div>'+seg(r1.k,r1.items,M.cfg[r1.k]); }
+  var rl=(A().rules?A().rules(M.cfg,M.kind):'')||'';
+  h+='<div class="mx-hint">'+(g?'Si alguien falla, lo vuelve a hacer. ':'Un fallo termina. ')+esc(rl)+'</div></div>';
+  if(g && M.dm!=='elim') h+='<div class="mx-card"><div class="mx-lbl">Competici&oacute;n</div><div class="mx-two"><div><div class="mx-lbl">Juegos para el set</div>'+seg('cg',[['1','1'],['3','3'],['5','5']],M.cg)+'</div><div><div class="mx-lbl">Sets (al mejor de)</div>'+seg('cs',[['1','1'],['3','3'],['5','5']],M.cs)+'</div></div>'+(M.nT>2 && M.cs>1?'<div class="mx-hint">Con '+M.nT+' equipos gana el primero que llegue a '+need(M.cs)+' sets. Si empatan, se juega otro set.</div>':'')+'</div>';
+  h+='<div class="mx-card"><div class="mx-lbl">Mi m&oacute;vil</div>'+seg('role',[['dir','Solo dirijo'],['est',g?'Juego (Rojo)':'Participa']],M.role0)   /* 29-nov (Roberto): Solo dirijo a la izquierda y por defecto */;
+  if(!(g && M.role0==='dir')){
+    h+='<div class="mx-lbl">'+(g?'Tus iniciales':'Deportista')+'</div><div class="mx-ath"><input id="mxAthIni" type="text" maxlength="3" placeholder="INI" autocomplete="off" value="'+esc(keepIni)+'">';
+    var hs=homeSport(); if(!g && hs) h+='<select id="mxAthSp">'+hs.innerHTML+'</select>';
+    h+='</div>';
+  }
+  h+='</div><div class="mx-err" id="mxCreateErr"></div><div class="mx-rbrow"><div class="mx-rb"><button type="button" class="red" data-a="docreate">Abrir</button></div></div>';
+  q('mxCreate').innerHTML=h;
+  var ii=q('mxAthIni'); if(ii) ii.addEventListener('input', function(){ this.value=this.value.toUpperCase().replace(/[^A-Z]/g,'').slice(0,3); });
+  var sp=q('mxAthSp'); if(sp && keepSp) sp.value=keepSp;
+  var tns=document.querySelectorAll('#mxCreate [data-tn]'), j;
+  for(j=0;j<tns.length;j++) tns[j].addEventListener('input', function(){ var v=tnClean(this.value); if(v!==this.value) this.value=v; M.tn[+this.getAttribute('data-tn')]=v.trim(); });
+}
+/* 29-nov (Roberto): los codigos de EQUIPO (Rojo/Azul/Verde/Blanco) son los MISMOS todo el dia y en TODAS las apps (cambian cada dia):
+   3 cifras sacadas de la fecha (hora local) + la cifra del equipo. Cada app tiene su propia sala (coleccion rooms_<app>) con ese codigo,
+   asi que al pasar de una app a otra los jugadores entran con el mismo codigo (y la app lo recuerda: rds_mp_code, mismo origen).
+   Si el entrenador vuelve a crear la sala el mismo dia en la misma app, la sala se sustituye y los jugadores que ya estaban se quedan. */
+function dayKey(){ var d=new Date(); return d.getFullYear()+'-'+('0'+(d.getMonth()+1)).slice(-2)+'-'+('0'+d.getDate()).slice(-2); }
+function dayBase(){ var s='rds-multi-dia:'+dayKey(), h=2166136261, i; for(i=0;i<s.length;i++){ h^=s.charCodeAt(i); h=Math.imul(h,16777619)>>>0; } h=(h^(h>>>13))>>>0; h=Math.imul(h,1274126177)>>>0; h=(h^(h>>>16))>>>0; return 100+(h%900); }
+function codeSave(c){ try{ localStorage.setItem('rds_mp_code', JSON.stringify({c:String(c), d:dayKey()})); }catch(e){} }
+function codeLoad(){ try{ var o=JSON.parse(localStorage.getItem('rds_mp_code')||'null'); return (o && o.d===dayKey())?String(o.c||''):''; }catch(e){ return ''; } }
+function create(){
+  var g=M.kind==='grp', play=M.role0!=='dir', ini=((q('mxAthIni')||{}).value||'').toUpperCase().replace(/[^A-Z]/g,'').slice(0,3), sport=(q('mxAthSp')||{}).value||'';
+  if(!ini && (!g || play)){ msg('mxCreateErr', g?'Escribe tus iniciales para jugar.':'Escribe las iniciales del deportista.'); return; }
+  var base={kind:g?'grp':'ind', v:3, app:A().id, created:'__TS__', coach:M.sid, state:'lobby', round:0, tPlay:0, cfg:M.cfg, set:{}, end:{}, open:true, comp:{g:M.cg, s:M.cs}}, code, k;
+  if(g && M.dm==='duel' && !isEnd()){ base.duel=true; M.nT=2; }
+  if(g && M.dm==='elim') base.elim=elFresh(M.el);
+  if(g){ code='g'+dayBase(); base.day=dayKey(); base.nT=M.nT; base.pl={}; if(play) base.pl[M.sid]={t:1, ini:ini}; base.tm={}; base.tn={}; for(k=1;k<=M.nT;k++){ base.tm[k]={step:0}; if(M.tn[k]) base.tn[k]=M.tn[k]; } base.win=0; }
+  else { do{ code=String(1000+Math.floor(Math.random()*9000)); }while(Math.floor(+code/10)===dayBase());   /* que no coincida con un codigo de equipo de hoy */ base.ini=ini; base.sport=sport; base.st={}; if(play) base.st[M.sid]={n:1}; base.nSt=play?1:0; base.step=0; base.active=''; base.prev=''; base.hits={}; }
+  msg('mxCreateErr','Abriendo sala...');
+  if(false){   /* Seguir la de hoy: la misma sala (jugadores, marcador y partida) y se vuelve a abrir */
+    T().tx(code,function(d){ return (d && d.kind==='grp' && d.day===dayKey())?{open:true, coach:M.sid, duel:(M.dm==='duel' && !isEnd() && (d.nT||2)===2)}:null; }).then(function(ok){
+      if(ok){ msg('mxCreateErr',''); M.role='coach'; meSave(code); attach(code); return; }
+      msg('mxCreateErr','Hoy no hay sala en esta app: elige Nueva.'); }).catch(function(e){ msg('mxCreateErr','No se pudo abrir ('+((e&&e.code)||(e&&e.message)||'error')+').'); });
+    return;
+  }
+  (g ? T().put(code,function(){ return base; })   /* Nueva (de cero): sala limpia, sin jugadores ni marcador */
+     : T().create(code,base)).then(function(){ msg('mxCreateErr',''); M.role='coach'; meSave(code); attach(code); })
+    .catch(function(e){ msg('mxCreateErr',(e&&e.message==='exists')?'Ese código ya existe, prueba otra vez.':'No se pudo crear la sala ('+((e&&e.code)||(e&&e.message)||'error')+').'); });
+}
+/* ---------- unirse ---------- */
+function join(){
+  try{ if(document.activeElement && document.activeElement.blur) document.activeElement.blur(); }catch(e){}   /* se quita el teclado */
+  var code=(q('mxCode').value||'').replace(/\D/g,'');
+  if(code.length!==4){ msg('mxJoinErr','Escribe el código de 4 cifras.'); return; }
+  msg('mxJoinErr','Comprobando...');
+  sha('rds-multi-admin:'+code).then(function(h){ if(h===ADMIN_H){ msg('mxJoinErr',''); adminEnter(); return; } joinCode(code); }).catch(function(){ joinCode(code); });
+}
+function joinCode(code){
+  if(M.entry==='grp') return joinGrp(code);
+  meUse(code); var sid=M.sid;
+  msg('mxJoinErr','Uniendo...');
+  T().tx(code,function(d){
+    if(!d) throw new Error('nada');
+    if(d.app && d.app!==A().id) throw new Error('otra');
+    if(d.kind!=='ind') throw new Error('nada');
+    if(d.st && d.st[sid]) return null;   /* vuelve a su estacion, tambien a mitad de partida */
+    if(d.state!=='lobby') throw new Error('empezada');
+    var u={}; u['st.'+sid]={n:(d.nSt||0)+1}; u.nSt=(d.nSt||0)+1; return u;
+  }).then(function(){ msg('mxJoinErr',''); M.role='st'; meSave(code); attach(code); })
+    .catch(function(e){ joinErr(e&&e.message,e); });
+}
+function joinErr(m,e){ msg('mxJoinErr', m==='nada'?'No existe ninguna sala con ese código.':(m==='empezada'?'Esa sala ya ha empezado.':(m==='otra'?'Ese código es de otra app.':'No se pudo entrar ('+((e&&e.code)||m||'error')+').'))); }
+function joinGrp(code){
+  var base=code.slice(0,3), t=parseInt(code.charAt(3),10), ini=(q('mxIni').value||'').toUpperCase().replace(/[^A-Z]/g,'').slice(0,3);
+  if(+base!==dayBase() || !(t>=1 && t<=4)){ msg('mxJoinErr','Ese no es un código de equipo de hoy.'); return; }
+  if(!ini){ msg('mxJoinErr','Escribe tus iniciales (INI) para jugar en un equipo.'); try{ q('mxIni').focus(); }catch(_){} return; }
+  meUse('g'+base); var sid=M.sid;
+  msg('mxJoinErr','Uniendo...');
+  T().tx('g'+base,function(d){
+    if(!d || d.kind!=='grp' || !d.open) throw new Error('cerrada');
+    if(d.app && d.app!==A().id) throw new Error('otra');
+    if(d.pl && d.pl[sid]) return null;   /* vuelve a SU equipo, tambien a mitad de partida */
+    if(!(t<=d.nT)) throw new Error('equipo');
+    var u={}, k2; for(k2 in (d.pl||{})){ if(k2!==sid && d.pl[k2].t===t && d.pl[k2].ini===ini) Object.assign(u, dropUpd(d,k2,sid)||{}); }   /* 3-dic: sin duplicados */
+    u['pl.'+sid]={t:t, ini:ini}; return u;   /* tambien se puede entrar con la partida empezada: le tocaran turnos */
+  }).then(function(){ waitOff(); msg('mxJoinErr',''); M.role='pl'; codeSave(code); meSave('g'+base); attach('g'+base); })
+    .catch(function(e){ var m=e&&e.message;
+      if(m==='cerrada'){ msg('mxJoinErr',''); waitGrp(code, t, ini); return; }
+      if(m==='equipo'){ msg('mxJoinErr','Hoy no hay equipo '+TEAMS[t].n+' en esta sala.'); return; }
+      joinErr(m,e); });
+}
+function waitGrp(code, t, ini){   /* sala cerrada: esperar a que el entrenador la abra y entrar solo */
+  waitOff(); codeSave(code);
+  q('mxWaitTeam').innerHTML='<div class="mx-team"><div class="mx-th" style="background:'+TEAMS[t].c+';color:'+TEAMS[t].t+'"><span>'+TEAMS[t].n+'</span><b>'+code+'</b></div><div class="mx-ms"><span class="mx-m">'+esc(ini)+'</span></div></div>';
+  view('wait');
+  M.waitUn=T().watch('g'+code.slice(0,3), function(d){ if(d && d.kind==='grp' && d.open && M.view==='wait'){ waitOff(); joinGrp(code); } });
+}
+function attach(code){ M.code=code; M.on=true; M.lastRound=-1; M.idleKey=''; if(M.unsub) M.unsub(); M.lastSnap=M.chgAt=performance.now(); M.sig=''; M.unsub=T().watch(code,onRoom); axCoach(); if(!M.wdIv) M.wdIv=setInterval(wd,500); }
+/* 10-dic (Roberto: con su wifi, cuando los demas habian terminado, algun movil seguia en el ejercicio sin que saliera nada). La escucha
+   de la sala puede quedarse dormida sin dar error en datos moviles o wifis con filtros. VIGILANTE: si en juego pasan WD_PLAY ms sin
+   recibir nada (WD_IDLE en la sala o resultados), o el movil vuelve a tener red o vuelve a la app, se vuelve a conectar a la sala y
+   recoge su estado real (cuesta 1 lectura). */
+/* 21-dic (Roberto: cuota de lecturas de Firestore agotada el 18-dic). Volver a conectarse cuesta 1 lectura por movil, y con la sala quieta se
+   hacia cada 20 s toda la tarde. Ahora, cuanto mas tiempo lleva la sala SIN CAMBIOS, mas espaciado: en juego 5 s, luego 10 y 20 (en las apps de turnos
+   largos, MPA con idleUpd, desde 10 s); en la sala o en resultados 20 s los 2 primeros minutos, 60 s hasta los 10 y despues 3 min. Un movil
+   dormido se recupera tambien al tocar la pantalla, y con la pantalla apagada o en otra app no se gasta nada (al volver se conecta). */
+var WD_PLAY=5000, WD_IDLE=20000;
+/* window.mpCalm(ms): el adaptador avisa de cuanto rato es normal que no llegue nada (p. ej. mientras se ensena la secuencia); pasado ese rato, los que
+   esperan miran a los 2 s de silencio (luego 5, 10 y 20), porque los toques del companero deberian estar llegando */
+window.mpCalm=function(ms){ M.calm=performance.now()+ms; };
+function wdLim(d,now){ var q0=now-(M.chgAt||now); if(d && d.state==='play' && M.calm && !M.turnKey){ var c0=now-M.calm; return c0<0?1e9:(c0<8000?2000:(c0<20000?5000:(c0<45000?10000:20000))); } if(d && (d.state==='play' || d.state==='count')) return q0>40000?20000:((q0>15000 || A().idleUpd)?10000:WD_PLAY); return q0>600000?180000:(q0>120000?60000:WD_IDLE); }
+function wd(){ if(!M.on || !M.code || document.hidden) return; var d=M.d, now=performance.now();
+  if(d && d.state==='count' && !d.go && parts(d).indexOf(M.sid)>=0 && !acked(d) && now-(M.ackAt||0)>1500) sendAck(d);   /* confirmacion perdida: otra vez */
+  if(WR.length && now-WR[0].t>KICK_WR) netKick();   /* un envio lleva demasiado sin confirmar */
+  if(M.syncAt && (M.liveAt||0)>=M.syncAt) M.syncAt=0; if(M.syncAt && now-M.syncAt>KICK_RD) netKick();   /* he vuelto a pedir la sala y no contesta */
+  if(now-Math.max(M.lastSnap||now, (M.calm && !M.turnKey)?Math.min(now,M.calm):0)>=wdLim(d,now) && now-(M.lastSync||0)>=(M.calm?2000:WD_PLAY)) resync(); }
+document.addEventListener('pointerdown', function(){ var d=M.d, n=performance.now(); if(M.on && M.code && !(d && d.state==='play') && n-(M.lastSnap||n)>WD_IDLE && n-(M.lastSync||0)>WD_IDLE) resync(); }, {passive:true, capture:true});
+/* ---------- documentos auxiliares (21-dic): lo que solo interesa a algunos moviles no va en la sala, que la leen todos ----------
+   d.ax = marca distinta en cada juego (la pone start(); una sala empezada con una version anterior no la lleva y todo va por la sala, como antes).
+   <sala>_r  : {rdy:{<sid>:ax}} confirmaciones de "me ha llegado el juego"; solo las escucha el entrenador.
+   <sala>_p<equipo> : {k:ax, s:turno, y:intento, n:progreso} puntitos / linea del companero; solo los escucha su equipo. */
+var RD='_r';
+function axNew(){ return Math.random().toString(36).slice(2,8)+Date.now().toString(36); }
+function acked(d){ return !!(d.rdy && d.rdy[M.sid]===d.round) || !!(d.ax && M.ackOk===d.ax); }
+function sendAck(d){
+  if(d.ax && M.ackPend===d.ax) return;   /* ya esta en camino (sin red, sale solo al volver) */
+  M.ackRound=d.round; M.ackAt=performance.now();
+  function room(){ var ua={}; ua['rdy.'+M.sid]=d.round; T().up(M.code,ua).catch(function(){ M.ackRound=-1; }); }
+  if(!d.ax) return room();
+  var v={}, k=d.ax; v[M.sid]=k; M.ackPend=k; T().mrg(M.code+RD,{rdy:v}).then(function(){ M.ackOk=k; }).catch(function(){ if(M.ackPend===k) M.ackPend=''; if(M.on) room(); });
+}
+function axCoach(){ if(M.rdUn){ try{ M.rdUn(); }catch(e){} M.rdUn=null; } M.rdyX={}; if(M.role!=='coach') return; M.rdUn=T().watch(M.code+RD, function(x){ M.rdyX=(x && x.rdy)||{}; var d=M.d; if(M.on && d && d.state==='count' && !d.go) goCheck(d); }); }
+function axTeam(d){   /* escucha el progreso de mi equipo (solo si la app lo ensena y hay companeros) */
+  var me=d && d.ax && d.kind==='grp' && !isDuel(d) && A().idleUpd && d.pl && d.pl[M.sid], k=(me && !elOut(d,M.sid) && members(d,me.t).length>1)?M.code+'_p'+me.t:'';
+  if(M.pgKey===k) return; pgOff(); M.pgKey=k; if(!k) return;
+  M.pgUn=T().watch(k, function(x){ M.pg=x; M.lastSnap=performance.now(); var d1=M.d; if(!M.on || !x || !d1 || d1.state!=='play' || x.k!==d1.ax || myTurn(d1)) return; try{ play(d1); }catch(e){} });
+}
+function pgOff(){ if(M.pgUn){ try{ M.pgUn(); }catch(e){} M.pgUn=null; } M.pg=null; M.pgKey=''; }
+function axOff(){ pgOff(); if(M.rdUn){ try{ M.rdUn(); }catch(e){} M.rdUn=null; } M.rdyX={}; }
+function pgOf(d,team){ var R=(d.tm&&d.tm[team])||{}, x=M.pg; if(!d.ax) return R.pg||null; return (x && x.k===d.ax && x.s===(R.step||0) && x.y===(R.try||0))?{s:x.s, n:x.n}:null; }
+function resync(){ if(!M.on || !M.code) return; M.lastSync=performance.now(); M.lastSnap=performance.now(); if(!local()) M.syncAt=M.lastSync; var c=M.code; if(M.unsub){ try{ M.unsub(); }catch(e){} } M.unsub=T().watch(c,onRoom); }
+window.addEventListener('online', function(){ resync(); });
+document.addEventListener('visibilitychange', function(){ if(document.visibilityState==='visible' && performance.now()-(M.lastSync||0)>3000) resync(); });
+/* ---------- ayudas ---------- */
+function stations(d){ return Object.keys((d&&d.st)||{}).sort(function(a,b){ return d.st[a].n-d.st[b].n; }); }
+function members(d,t){ var p=(d&&d.pl)||{}; return Object.keys(p).filter(function(s){ return p[s].t===t && !elOut(d,s); }).sort(function(a,b){ return (p[a].ini||'').localeCompare(p[b].ini||''); }); }
+function teamsIn(d){ var r=[], t; for(t=1;t<=(d.nT||2);t++) if(members(d,t).length) r.push(t); return r; }
+function chip(t,txt){ var X=TEAMS[t]; return '<span class="mx-chip" style="background:'+X.c+';color:'+X.t+'">'+(txt||esc(tname(M.d,t)))+'</span>'; }
+function total(d){ return A().total(d.cfg||{}); }
+function surpW(cfg){ var n=A().total(cfg||{}), w=[], i; for(i=0;i<n;i++) w.push(Math.round(SURP_MIN+Math.random()*(SURP_MAX-SURP_MIN))); return w; }
+/* SORPRESA (27-nov, Roberto: Reaction, Processing 1-3, Ball, Lights): nadie sabe a que movil le toca. Sin marco ni pitido; el movil activo
+   se ve igual que los demas (idle) durante una espera al azar SURP_MIN-SURP_MAX y entonces aparece el estimulo de golpe. */
+var SURP_MIN=300, SURP_MAX=700;   /* 28-nov (Roberto): 1000-3000 -> 300-1000 -> 300-700 ms; los turnos se hacian largos en grupos */
+/* 28-nov (Roberto): en SORPRESA la espera es 0 (la sorpresa es el DONDE: nunca le toca dos veces seguidas al mismo), SALVO si son solo 2
+   (equipo de 2 o Individual con 2 estaciones): ahi el siguiente seria siempre el otro, asi que hay espera al azar y puede repetir el mismo. */
+function pair(d,team){ return d.kind==='grp' ? members(d,team).length===2 : stations(d).length===2; }
+/* 28-nov (Roberto, memorias): MPA.endless = HASTA QUE FALLEN (cadena). Fallo = el equipo se queda con lo completado; los demas siguen.
+   Si solo queda uno y supera a todos los eliminados, gana en ese momento; si fallan todos, gana el que mas lleva y, a igualdad, el que
+   llego ANTES a esa marca. MPA.shown(step) = numero que se ensena (p. ej. cartas de la cadena completada). MPA.grpOnly = sin Individual. */
+/* 2-dic (Roberto): COMPETICION. Un juego = una carrera. El set lo gana quien gane la mayoria de juegos (al mejor de comp.g) y el partido
+   quien gane la mayoria de sets (al mejor de comp.s). Se guarda en d.sc al pulsar Start (como el antiguo marcador global); los
+   resultados muestran lo guardado + el juego que acaba de terminar. Las partidas paradas no cuentan. */
+function need(n){ return Math.floor((+n||1)/2)+1; }
+function scFresh(){ return {set:1, n:0, g:{}, s:{}, champ:0, setw:0}; }
+function scApply(sc0, w, cmp){
+  var sc=sc0?JSON.parse(JSON.stringify(sc0)):scFresh(); if(sc.champ) sc=scFresh(); sc.setw=0; if(!w) return sc;
+  cmp=cmp||{g:1,s:1}; sc.n=(sc.n||0)+1; sc.g[w]=(sc.g[w]||0)+1;
+  if(sc.g[w]>=(+cmp.g||1)){   /* 3-dic (Roberto): el set lo gana el primero que llega a N juegos */ sc.s[w]=(sc.s[w]||0)+1; sc.setw=w; if(!sc.h){ sc.h=[]; for(var z=1;z<(sc.set||1);z++) sc.h.push({w:0,g:{}}); } sc.h.push({w:w,g:Object.assign({},sc.g)});   /* 14-dic: sets ya jugados (quien lo gano y los juegos de cada uno) */ if(sc.s[w]>=need(cmp.s)) sc.champ=w; else { sc.set=(sc.set||1)+1; sc.g={}; sc.n=0; } }
+  return sc;
+}
+/* marcador de la sala contando ya el juego que acaba de terminar */
+function scNext(d){ var s1=scApply(d.sc, (d.state==='end' && (d.end||{}).r!=='stop' && !(d.sc && d.sc.zr===d.round))?d.win:0, d.comp); delete s1.zr; if(s1.champ) s1=scFresh(); s1.setw=0; return s1; }   /* marcador al empezar otro juego; tras ganar el partido empieza otro */
+function scNow(d){ return scApply(d.sc, ((d.end||{}).r!=='stop' && !(d.sc && d.sc.zr===d.round))?d.win:0, d.comp); }
+function mBoard(d){   /* marcador del partido (Grupos): columna grande = set en juego; jugados, con el ganador en amarillo; los que faltan, vacios */
+  var cp=d.comp||{g:1,s:1}, g=+cp.g||1, n=+cp.s||1, nd=need(n), v=scNow(d), ts=teamsIn(d), hs=(v.h||[]).slice(), j, h, sp=[], mp=[], a, cur, jw;
+  var play=!v.champ && !v.setw;   /* set en marcha; si no, el que acaba de terminar es el ultimo de hs */
+  while(hs.length<(play?(v.set||1)-1:0)) hs.push({w:0,g:{}});   /* sala abierta con la version anterior: sets sin detalle */
+  cur=play?hs.length:hs.length-1; jw=!play && !v.champ;
+  var nc=Math.max(n,cur+1), mt=ts.length>2;   /* 17-dic (Roberto): con 3-4 equipos (1-1-1) hacen falta mas sets que n: una columna por cada set de desempate */
+  h='<div class="mb"><div class="mb-h"><span>Partido</span><small>'+(mt?'Set: '+g+(g===1?' juego':' juegos')+' &middot; Partido: '+nd+(nd===1?' set':' sets'):'Set: primero a '+g+(g===1?' juego':' juegos')+' &middot; al mejor de '+n+(n===1?' set':' sets'))+'</small></div><table><tr><th class="nm"></th>';
+  for(j=0;j<nc;j++) h+='<th class="'+((j===cur && !v.champ)?'act':'')+'">'+(nc>3?'S':'Set ')+(j+1)+'</th>';
+  h+='<th class="tot">Sets</th></tr>';
+  ts.forEach(function(t){
+    var c=v.g[t]||0, won=v.s[t]||0, one=play && c===g-1, m=one && won===nd-1 && (g>1||nd>1), b=one && g>1 && !m, nm=tname(d,t);
+    if(m) mp.push(nm); else if(b) sp.push(nm);
+    h+='<tr class="'+(v.champ===t?'ch':m?'mp':b?'sp':'')+'"><td class="nm"><div'+(nm.length>7?' class="lg"':'')+' style="border-left-color:'+(t===4?'#cfcfcb':TEAMS[t].c)+'"><span>'+esc(nm)+'</span></div></td>';
+    for(j=0;j<nc;j++){
+      var H=hs[j];
+      if(H) h+='<td class="'+(j===cur && jw?'act':'pas')+(H.w===t?' win':'')+'">'+(H.w?(H.g[t]||0):'&middot;')+'</td>';
+      else h+=(play && j===cur)?'<td class="act">'+c+'</td>':'<td class="fut">&ndash;</td>';
+    }
+    h+='<td class="tot">'+won+'</td></tr>';
+  });
+  function L(x){ return x.map(esc).join(' y ')+(x.length>1?' pueden ganar ':' puede ganar '); }
+  if(v.champ) a=['win','&iexcl;Partido para '+esc(tname(d,v.champ))+'!'];
+  else if(v.setw) a=['win','Set '+hs.length+' para '+esc(tname(d,v.setw))+(mt && ts.every(function(t){ return (v.s[t]||0)===nd-1; })?'<br>Empate a '+(nd-1)+': set '+(hs.length+1)+' de desempate':'')];
+  else if(mp.length) a=['mp',L(mp)+'el PARTIDO'+(sp.length?' &middot; '+sp.map(esc).join(' y ')+', el set':'')];
+  else if(sp.length) a=['sp',L(sp)+'el set '+(cur+1)];
+  else a=['','Set '+(cur+1)+' &middot; juego '+(v.n||0)+' terminado'];
+  return h+'</table><div class="mb-a '+a[0]+'">'+a[1]+'</div></div>';
+}
+/* lineas de la carrera en la fila de arriba: L=[{t:equipo, f:0..1, out}]. Solo se crean una vez por juego; despues cambia el ancho (avanzan suave) */
+function lines(L, key){
+  var p=q('mxProg'), k='ln:'+key;
+  if(p.__k!==k || p.children.length!==L.length){ p.__k=k; p.className='ln n'+L.length; p.setAttribute('aria-hidden','true');
+    p.innerHTML=L.map(function(x){ return '<span><i style="width:0;background:'+(x.t===4?'#fff;box-shadow:inset 0 0 0 1.5px #555':TEAMS[x.t].c)+'"></i></span>'; }).join(''); }
+  L.forEach(function(x,i){ var e=p.children[i]; e.className=x.out?'out':''; e.firstChild.style.width=(100*Math.max(0,Math.min(1,x.f||0))).toFixed(1)+'%'; });
+}
+function progTxt(h){ q('mxPlay').classList.toggle('med', false); var p=q('mxProg'); p.__k=''; p.className=''; p.innerHTML=h; }
+function isEnd(){ return !!A().endless; }
+function shown(st){ st=st||0; return A().shown?A().shown(st):st; }
+function unitTxt(){ return A().unit||'aciertos'; }
+function stepAt(r,x){ var T0=r.tm[x]||{}, h=T0.hits&&T0.hits[T0.step]; return (h&&h.at)||0; }
+function bestTeam(r, extra){   /* extra = {t, step, at} para contar ya lo que se esta escribiendo */
+  var b=0, bs=-1, ba=Infinity;
+  teamsIn(r).forEach(function(x){ var st=(r.tm[x]||{}).step||0, at=stepAt(r,x); if(extra && extra.t===x){ st=extra.step; at=extra.at; } if(!at) at=Infinity;
+    if(st>bs || (st===bs && at<ba)){ bs=st; ba=at; b=x; } });
+  return b;
+}
+function isPts(){ return A().metric==='pts'; }   /* resultado por PUNTOS (p. ej. 900): Individual = suma; Grupos = todos terminan y gana quien mas suma */
+function teamPts(d,t){ var H=(d.tm&&d.tm[t]&&d.tm[t].hits)||{}, k, s=0; for(k in H) s+=(H[k].pts||0); return s; }
+function modeTxt(d){ return (d.kind==='grp'?'Grupos':'Individual')+' · '+(A().modeTxt?A().modeTxt(d.cfg||{}):''); }
+/* ---------- la sala cambia ---------- */
+function onRoom(d){ M.lastSnap=performance.now(); var sg=''; try{ sg=JSON.stringify(d); }catch(e){} if(sg!==M.sig){ M.sig=sg; M.chgAt=M.lastSnap; } try{ onRoom0(d); }catch(e){ try{ console.warn('multi',e); if(d && d.state==='end') view('end'); }catch(_){} } }
+function onRoom0(d){
+  if(!M.on) return;
+  M.d=d;
+  if(!d){ detach(); view('menu'); msg('mxMenuMsg','La sala se ha cerrado.'); return; }
+  if(M.role==='st' && !(d.st && d.st[M.sid])){ detach(); view('menu'); msg('mxMenuMsg','Ya no estás en la sala.'); return; }
+  if(M.role==='pl' && !(d.pl && d.pl[M.sid])){ detach(); view('menu'); msg('mxMenuMsg','Ya no estás en la sala.'); return; }
+  if(d.state!=='play') M.calm=0;
+  if(d.state==='lobby'){ endTurn(); if(M.pgKey) pgOff(); return lobby(d); }
+  axTeam(d);
+  if(d.state==='count'){
+    if(M.lastRound!==d.round){ M.lastRound=d.round; M.cntAt=performance.now(); M.goRound=-1; endTurn(); M.idleKey=''; waitCd(); }
+    if(parts(d).indexOf(M.sid)>=0 && !acked(d) && (M.ackRound!==d.round || performance.now()-(M.ackAt||0)>1500)) sendAck(d);   /* confirmo que me ha llegado */
+    if(d.go && M.goRound!==d.round){ M.goRound=d.round; countdown(); }
+    if(M.role==='coach') goCheck(d);
+    return play(d);
+  }
+  if(d.state==='play'){ if(isDuel(d)) duelCheck(d); else raceCheck(d); return play(d); }
+  if(d.state==='end'){ endTurn(); elCommit(d); if(isDuel(d)?duelFin(d):raceFin(d)) return; return end(d); }
+}
+function lobby(d){
+  timers(); dCss();
+  var coach=M.role==='coach', h='', i, t, ms, ok;
+  q('mxLMode').textContent=modeTxt(d);
+  if(isDuel(d)) return lobbyDuel(d);
+  if(d.kind==='grp'){
+    var base=M.code.slice(1), me=d.pl&&d.pl[M.sid], ne=teamsIn(d);
+    q('mxLCode').style.display='none'; q('mxLCodeL').style.display='none';
+    for(t=1;t<=d.nT;t++){
+      if(!coach && (!me || me.t!==t)) continue;
+      ms=members(d,t);
+      h+='<div class="mx-team"><div class="mx-th" style="background:'+TEAMS[t].c+';color:'+TEAMS[t].t+'"><span>'+(coach?'':'Equipo ')+esc(tname(d,t))+'</span><b>'+base+t+'</b></div><div class="mx-ms">';
+      for(i=0;i<ms.length;i++) h+=(coach?'<button type="button" class="mx-m" data-a="move" data-sid="'+ms[i]+'">':'<span class="mx-m">')+esc(d.pl[ms[i]].ini||'?')+(ms[i]===M.sid?' *':'')+(coach?'<i class="mx-k" data-a="kick" data-sid="'+ms[i]+'">&#10005;</i></button>':'</span>');
+      if(!ms.length) h+='<i class="mx-none">Sin jugadores</i>';
+      if(isElim(d)) elRaw(d,t).filter(function(s){ return elOut(d,s); }).forEach(function(s){ h+='<span class="el-j off">'+esc(d.pl[s].ini||'?')+'</span>'; });
+      h+='</div></div>';
+    }
+    if(isElim(d)) h+='<div class="mx-hint">'+elRule(d.elim.lim)+'</div>';
+    q('mxLHead').textContent=coach?('Entrenador · '+(d.open?'sala abierta':'sala cerrada')):('Eres '+((me&&me.ini)||'?')+(elOut(d,M.sid)?' · eliminado':''));
+    q('mxLInfo').textContent=coach?((isElim(d) && ne.length>=2 && !elOk(d))?'Cada equipo necesita al menos '+(d.elim.lim+1)+(d.elim.lim?' jugadores':' jugador'):(isElim(d) && d.elim.n && ne.length>=2)?'Eliminación en marcha: no se puede cambiar de equipo':ne.length<2?'Hacen falta al menos 2 equipos con jugadores':'Toca un nombre para cambiarlo de equipo'):'Esperando a que el entrenador empiece';
+    ok=ne.length>=2 && (!isElim(d) || elOk(d));
+  } else {
+    var ss=stations(d);
+    q('mxLCode').style.display=''; q('mxLCodeL').style.display=''; q('mxLCode').textContent=M.code;
+    for(i=0;i<ss.length;i++) h+='<div class="mx-li">Estación '+d.st[ss[i]].n+(ss[i]===M.sid?' <i style="color:#888;font-weight:600">(este móvil)</i>':'')+(coach && ss[i]!==M.sid?'<i class="mx-k" data-a="kick" data-sid="'+ss[i]+'">&#10005;</i>':'')+'</div>';
+    if(!ss.length) h='<div class="mx-li"><i>Aún no hay estaciones</i></div>';
+    q('mxLHead').textContent=coach?('Deportista: '+(d.ini||'--')+(d.sport?' · '+d.sport:'')):('Eres la estación '+((d.st[M.sid]||{}).n||'?'));
+    q('mxLInfo').textContent=coach?(ss.length<2?'Hacen falta al menos 2 estaciones':'Coloca los móviles y pulsa Empezar'):'Esperando a que el entrenador empiece';
+    ok=ss.length>=2;
+  }
+  q('mxLList').innerHTML=h;
+  q('mxStartW').style.display=coach?'':'none'; q('mxZeroW').style.display=(coach && d.kind==='grp')?'':'none'; M.canStart=ok; q('mxLInfo').style.color='';   /* 29-nov (Roberto): Start siempre con el mismo aspecto que Seguir (sin apagarlo); si faltan equipos, se avisa al pulsar */
+  view('lobby');
+}
+function move(sid){
+  if(M.role!=='coach') return;
+  T().tx(M.code,function(d){ if(!d || d.state!=='lobby' || !d.pl || !d.pl[sid] || (isElim(d) && d.elim.n)) return null; var u={}; u['pl.'+sid+'.t']=(d.pl[sid].t % d.nT)+1; return u; }).catch(function(){});
+}
+/* ---------- empezar (entrenador): datos de la partida, cuenta atras 3 s y 'play' con la hora del servidor ---------- */
+function start(){
+  if(M.role!=='coach') return;
+  var code=M.code, rnd;
+  T().tx(code,function(d){
+    if(!d || (d.state!=='lobby' && d.state!=='end')) return null;
+    rnd=(d.round||0)+1;
+    if(isDuel(d)) return startDuel(d,rnd);
+    if(d.kind==='grp'){
+      var E1=isElim(d)?elSave(elNow(d)):null, us; if(E1){ d=Object.assign({},d,{elim:E1}); if(!elOk(d)) return null; }   /* eliminacion: ya sin el eliminado del juego anterior */
+      if(teamsIn(d).length<2) return null;
+      var tm={}, t, m, wins=Object.assign({}, d.wins||{}), played=d.played||0;
+      if(d.state==='end' && (d.end||{}).r!=='stop'){ played++; if(d.win) wins[d.win]=(wins[d.win]||0)+1; }   /* marcador global de la sala */
+      for(t=1;t<=d.nT;t++){ m=members(d,t); tm[t]=m.length?{step:0, active:m[Math.floor(Math.random()*m.length)], prev:'', out:false, fin:0, hits:{}, fail:{}}:{step:0, empty:true, out:true}; }
+      var sg=A().newSet(d.cfg||{},'grp',[]); if(A().surprise) sg.__w=surpW(d.cfg);
+      var sc1=scNext(d);
+      us={state:'count', rdy:{}, go:0, ax:axNew(), set:sg, tr:(function(){ var o={}; o[rnd]=tm; return o; })(), tm:'__DEL__', round:rnd, tPlay:0, win:0, end:{}, wins:wins, played:played, sc:sc1}; if(E1) us.elim=E1; return us;
+    }
+    var ss=stations(d); if(ss.length<2) return null;
+    var si=A().newSet(d.cfg||{},'ind',ss); if(A().surprise) si.__w=surpW(d.cfg);
+    return {state:'count', rdy:{}, go:0, ax:axNew(), set:si, step:0, active:ss[Math.floor(Math.random()*ss.length)], prev:'', hits:{}, end:{}, round:rnd, tPlay:0, miss:0};
+  }).then(function(ok){
+    /* 10-dic: ya no se pasa a 'play' a los 3 s a ciegas: lo hace goCheck() cuando todos los moviles han confirmado */
+  }).catch(function(e){ alert('No se pudo empezar: '+((e&&e.code)||(e&&e.message)||'error')); });
+}
+/* 10-dic (Roberto: con wifis distintas unos moviles arrancaban tarde). Al pulsar Start la sala pasa a 'count' y cada movil que juega
+   CONFIRMA (rdy.<sid>=juego) mientras ve "Esperando a todos". Cuando han confirmado todos, o a los GO_MAX ms (un movil apagado no bloquea),
+   el entrenador pone go y TODOS empiezan la cuenta atras 3-2-1 a la vez; 3 s despues, 'play' (como antes). */
+var GO_MAX=8000;
+function parts(d){ if(!d) return []; if(d.kind!=='grp') return stations(d); if(isDuel(d)) return Object.keys(d.ps||{}).filter(function(x){ return !(d.ps[x]||{}).gone && d.pl && d.pl[x]; }); return Object.keys(d.pl||{}).filter(function(x){ return !elOut(d,x); }); }
+function goCheck(d){
+  var code=M.code, rnd=d.round;
+  if(d.go){ if(M.playRound!==rnd){ M.playRound=rnd; setTimeout(function(){ T().tx(code,function(r){ if(!r || r.state!=='count' || r.round!==rnd || !r.go) return null; return {state:'play', tPlay:'__TS__'}; }).catch(function(){ M.playRound=-1; }); }, 3000); } return; }
+  var ps=parts(d), all=ps.every(function(x){ return (d.rdy && d.rdy[x]===rnd) || (d.ax && (M.rdyX||{})[x]===d.ax); });
+  if(!all && performance.now()-(M.cntAt||0)<GO_MAX){ if(!M.goTo) M.goTo=setTimeout(function(){ M.goTo=0; if(M.d && M.d.state==='count' && M.d.round===rnd) goCheck(M.d); }, 1000); return; }
+  if(M.goSent===rnd) return; M.goSent=rnd;
+  T().tx(code,function(r){ return (r && r.state==='count' && r.round===rnd && !r.go)?{go:'__TS__'}:null; }).catch(function(){ M.goSent=-1; });
+}
+function waitCd(){ if(M.cdIv){ clearInterval(M.cdIv); M.cdIv=0; } var el=q('mxCd'); el.style.display='flex'; el.innerHTML='<span style="font-size:20px;letter-spacing:.06em">Esperando a todos&hellip;</span>'; }
+function countdown(){
+  if(M.cdIv){ clearInterval(M.cdIv); M.cdIv=0; }
+  var n=3, el=q('mxCd'); el.style.display='flex'; el.textContent=n;
+  M.cdIv=setInterval(function(){ n--; if(n<=0){ clearInterval(M.cdIv); M.cdIv=0; el.style.display='none'; return; } el.textContent=n; }, 1000);
+}
+function stopGame(){ T().tx(M.code,function(r){ if(!r || (r.state!=='play' && r.state!=='count')) return null; return {state:'end', end:{r:'stop', at:'__TS__'}}; }).catch(function(){}); }
+/* ---------- jugar ---------- */
+function endTurn(){ var fbs=document.querySelectorAll('#mxStage .mx-fb'), fi; for(fi=0;fi<fbs.length;fi++) fbs[fi].remove(); if(M.clean){ try{ M.clean(); }catch(e){} M.clean=null; } M.turnKey=''; M.busy=false; var p=q('mxPlay'); if(p) p.classList.remove('on'); }
+function myTurn(d){   /* {kind, step, team} si a este movil le toca ahora; null si no */
+  if(d.state!=='play') return null;
+  if(isDuel(d)){ var P0=(d.ps||{})[M.sid], mi=dMine(d,M.sid); if(!P0 || !mi || P0.fin || P0.gone) return null; if(dWinner(d,mi.p) && ((dSideBest(d,mi.p[mi.side])||{}).fin || !dRes(d).may)) return null; return {step:P0.step||0, team:tOf(d,M.sid), tr:P0.try||0}; }
+  if(d.kind==='grp'){ var me=d.pl&&d.pl[M.sid]; if(!me) return null; var R=d.tm[me.t]||{}; return (!R.out && R.active===M.sid && R.step<total(d))?{step:R.step, team:me.t, tr:R.try||0}:null; }
+  return (d.active===M.sid && d.step<total(d))?{step:d.step, team:0}:null;
+}
+/* 28-nov: ctx.hits (aciertos ya hechos: hits[n] = turno n-1, {s, rt, pts, x}) y ctx.names (sid -> INI o 'E1') para que el adaptador pueda
+   pintar lo que van haciendo los demas (p. ej. 900: la rejilla de 9 con el resultado de cada ejercicio) */
+function ctxOf(d,step,team){ var o=ctxOf0(d,step,team); if(isDuel(d)){ var P0=(d.ps||{})[M.sid]||{}; o.hits=P0.hits||{}; o.act=M.sid; o.tries=P0.try||0; o.miss=0; o.pg=null; } return o; }
+function ctxOf0(d,step,team){ var nm={}, k; if(d.kind==='grp'){ for(k in (d.pl||{})) nm[k]=d.pl[k].ini||'?'; } else { for(k in (d.st||{})) nm[k]='E'+d.st[k].n; }
+  return {kind:d.kind, cfg:d.cfg||{}, set:d.set||{}, step:step, total:total(d), sid:M.sid, n:(d.st&&d.st[M.sid])?d.st[M.sid].n:0, team:team||0, round:d.round,
+    hits:(d.kind==='grp'?((d.tm&&d.tm[team]&&d.tm[team].hits)||{}):(d.hits||{})), names:nm,
+    act:(d.kind==='grp'?((d.tm&&d.tm[team]||{}).active||''):(d.active||'')), tries:(d.kind==='grp'?((d.tm&&d.tm[team]||{}).try||0):0), miss:(d.kind==='grp'?((d.tm&&d.tm[team]||{}).miss||0):(d.miss||0)), pg:(d.kind==='grp'?pgOf(d,team):null)}; }
+/* 28-nov: el movil al que le toca puede publicar su PROGRESO dentro del turno (p. ej. cartas acertadas de la cadena) para que lo vean
+   sus companeros: window.mpProgress(n) -> documento auxiliar <sala>_p<equipo> (21-dic; antes tm.<equipo>.pg) = {s: turno, n} (los demas lo reciben en idleUpd como ctx.pg) */
+/* 29-nov (Ball): FALLOS que no terminan a la primera, contados en toda la partida del equipo (Grupos) o del deportista (Individual):
+   el movil al que le toca guarda el total con mpMiss(n) (tm.<equipo>.miss o miss) y los turnos siguientes lo reciben en ctx.miss */
+window.mpMiss=function(n){
+  var d=M.d; if(!d) return; var me=d.pl&&d.pl[M.sid], t=me?me.t:0;
+  if(d.kind==='grp' && !isDuel(d)){ var X0=d.tm&&d.tm[t]; if(d.state!=='play' || !X0 || X0.out || X0.active!==M.sid) return; var u0={}; u0[TP(d,t)+'miss']=Math.max(X0.miss||0,n); T().up(M.code,u0).catch(function(){}); return; }
+  T().tx(M.code,function(r){ if(!r || r.state!=='play') return null; var u={};
+    if(r.kind==='grp'){ var X=r.tm&&r.tm[t]; if(!X || X.out || X.active!==M.sid) return null; u[TP(r,t)+'miss']=Math.max(X.miss||0,n); return u; }
+    if(r.active!==M.sid) return null; u.miss=Math.max(r.miss||0,n); return u; }).catch(function(){});
+};
+/* 21-dic: el progreso es un adorno y no puede hacer cola delante del RESULTADO del turno (los envios de un movil salen de uno en uno). Como mucho uno
+   en camino, separados PG_GAP ms, siempre el ultimo valor; si el turno ha terminado, el que esperaba no se manda */
+var PG_GAP=400, PQ={v:null, key:'', busy:false, to:0, at:-1e9};
+function pgQueue(c,v){ PQ.v=v; PQ.c=c; PQ.key=M.turnKey; pgFlush(); }
+function pgFlush(){
+  if(PQ.busy || PQ.to || !PQ.v) return; var w=PQ.at+PG_GAP-performance.now(); if(w>0){ PQ.to=setTimeout(function(){ PQ.to=0; pgFlush(); }, w); return; }
+  var v=PQ.v; PQ.v=null; if(!M.turnKey || PQ.key!==M.turnKey || M.busy) return;
+  function z(){ PQ.busy=false; pgFlush(); } PQ.busy=true; PQ.at=performance.now(); T().mrg(PQ.c,v).then(z,z);
+}
+window.mpTurnOn=function(){ var P=q('mxPlay'); if(P) P.classList.add('on'); sndOn(); };
+window.mpProgress=function(n){
+  var d=M.d, me=d&&d.pl&&d.pl[M.sid]; if(!d || d.kind!=='grp' || !me || isDuel(d) || members(d,me.t).length<2) return;   /* 21-dic: sin companeros que lo vean no se envia */
+  var t=me.t, st=(d.tm[t]||{}).step, X0=d.tm[t]||{};
+  if(d.state!=='play' || X0.out || X0.active!==M.sid) return;
+  if(d.ax){ pgQueue(M.code+'_p'+t,{k:d.ax, s:st||0, y:X0.try||0, n:n}); return; }
+  var u0={}; u0[TP(d,t)+'pg']={s:st, n:n}; T().up(M.code,u0).catch(function(){});
+};
+/* 28-nov (Roberto, 900): con MPA.fair el siguiente turno va a quien MENOS turnos lleva (al azar entre ellos, sin repetir seguido): en una vuelta
+   juegan todos antes de que nadie repita; si hay mas jugadores que turnos, alguno se queda sin jugar */
+function nextFair(list, hits, sid){
+  var c={}, k; list.forEach(function(x){ c[x]=0; }); for(k in (hits||{})) if(c[hits[k].s]!=null) c[hits[k].s]++; if(c[sid]!=null) c[sid]++;
+  var o=list.filter(function(x){ return x!==sid; }); if(!o.length) o=list.slice();
+  var mn=Math.min.apply(null, o.map(function(x){ return c[x]; })); o=o.filter(function(x){ return c[x]===mn; });
+  return o[Math.floor(Math.random()*o.length)];
+}
+function play(d){
+  view('play');
+  var coach=M.role==='coach', P=q('mxPlay'), playing=d.state==='play', tot=total(d), i;
+  q('mxStop').style.display=coach?'':'none';
+  if(playing && !M.tLocal) M.tLocal=performance.now();
+  if(!playing) M.tLocal=0;
+  if(playing && !M.tickIv) M.tickIv=setInterval(function(){ if(!M.tLocal) return; var s=((performance.now()-M.tLocal)/1000).toFixed(1); q('mxTime').textContent=s+' s'; var rk=q('mrClk'); if(rk) rk.innerHTML=s.replace('.',',')+'<span>s</span>'; }, 100);
+  if(!playing){ q('mxTime').textContent='0.0 s'; if(q('mrClk')) q('mrClk').innerHTML='0,0<span>s</span>'; }
+  var part, team=0;
+  if(isDuel(d)) return playDuel(d);
+  if(d.kind==='grp'){
+    var me=d.pl&&d.pl[M.sid], ts=teamsIn(d);
+    var mxE=8; if(isEnd()) ts.forEach(function(t){ mxE=Math.max(mxE, shown((d.tm[t]||{}).step)+3); });
+    P.classList.toggle('med', isPts());
+    if(me && !elOut(d,M.sid) && isPts()) tiles(q('mxProg'), medL(d,ts), 'md:'+d.round+':'+ts.join(','), me.t);
+    else if(me && !elOut(d,M.sid)) lines(ts.map(function(t){ var R0=d.tm[t]||{}; return {t:t, out:!!R0.out, f:isPts()?teamPts(d,t)/((tot||1)*100):(isEnd()?shown(R0.step)/mxE:shown(R0.step)/(shown(tot)||1))}; }), d.round+':'+ts.join(','));   /* 14-dic (Roberto): la carrera en la pantalla de cada jugador, en el sitio de las cajitas R5 A7 V4 */
+    part=!!me && !elOut(d,M.sid);
+    if(me && !part) q('mxWho').innerHTML=chip(me.t,'Eliminado');
+    if(part){ team=me.t; P.style.setProperty('--mxc',TEAMS[team].f); q('mxWho').innerHTML=chip(team, esc(tname(d,team))+' · '+esc(me.ini||'?')); }
+    else race(d);
+  } else {
+    part=!!(d.st&&d.st[M.sid]); P.style.removeProperty('--mxc');
+    progTxt(d.step+' / '+tot);
+    q('mxWho').textContent=part?('Estación '+d.st[M.sid].n):('Activa: estación '+((d.st[d.active]||{}).n||'--'));
+    if(!part) q('mxDir').innerHTML='<b>'+d.step+'</b><span>de '+tot+'</span><em>'+(A().surprise?'En juego':'Turno de la estación '+((d.st[d.active]||{}).n||'--'))+'</em>';
+  }
+  P.classList.toggle('dir', !part); P.classList.toggle('race', d.kind==='grp' && !part);
+  if(!part){ endTurn(); return; }
+  var mt=myTurn(d), stage=q('mxStage');
+  if(mt){ runTurn(d, mt, team, !pair(d,team)?0:((d.set && d.set.__w && d.set.__w[mt.step]!=null)?d.set.__w[mt.step]:500)); return; }
+  if(M.turnKey) endTurn();
+  var R=d.kind==='grp'?(d.tm[team]||{}):null, step=R?R.step:d.step;
+  var ik=d.round+':'+d.state+':'+step+':'+(R&&R.out?'x':'')+':'+(d.kind==='grp'?R.active:d.active)+':'+(R?(R.try||0):0);
+  var c2=ctxOf(d,step,team); c2.out=!!(R&&R.out); c2.fin=!!(R && (R.step||0)>=total(d)); c2.playing=playing;
+  if(M.idleKey!==ik){ M.idleKey=ik; try{ A().idle(stage,c2); }catch(e){ console.warn(e); } }
+  else if(A().idleUpd){ try{ A().idleUpd(stage,c2); }catch(e){ console.warn(e); } }   /* cambios sin nuevo turno (p. ej. progreso del que responde) */
+}
+/* 10-dic (Roberto: en Schulte con 3 equipos el que iba primero se trababa en el ULTIMO numero). El ultimo paso se guardaba con una
+   transaccion que chocaba con los pasos de los demas equipos y a veces fallaba. Ahora cada equipo apunta su llegada (fin, hora del
+   servidor) con un update simple y el movil del ENTRENADOR cierra la carrera: por tiempo gana el primero que llego; por puntos, cuando
+   han terminado todos, el que mas suma. (Las apps 'hasta que fallen' siguen como estaban.) */
+function raceCheck(d){
+  if(M.role!=='coach' || d.kind!=='grp' || isDuel(d) || isEnd() || M.rEnd===d.round) return;
+  var ts=teamsIn(d), tm=d.tm||{};
+  if(!ts.some(function(t){ return (tm[t]||{}).fin; })) return;
+  if(isPts() && !ts.every(function(t){ return (tm[t]||{}).out || (tm[t]||{}).fin; })) return;
+  M.rEnd=d.round;
+  T().tx(M.code,function(r){
+    if(!r || r.state!=='play' || r.round!==d.round) return null;
+    var T2=r.tm||{}, ts2=teamsIn(r), w=0, bf=Infinity, bp=-1;
+    if(isPts()){ if(!ts2.every(function(t){ return (T2[t]||{}).out || (T2[t]||{}).fin; })) return null;
+      ts2.forEach(function(t){ var X=T2[t]||{}; if(X.out || !X.fin) return; var p=teamPts(r,t); if(p>bp || (p===bp && X.fin<bf)){ bp=p; bf=X.fin; w=t; } }); }
+    else ts2.forEach(function(t){ var f=(T2[t]||{}).fin; if(f && f<bf){ bf=f; w=t; } });
+    if(!w) return null;
+    return {state:'end', win:w, end:{r:isPts()?'pts':'done', at:(bf<Infinity?bf:'__TS__')}};
+  }).then(function(ok){ if(!ok) M.rEnd=-1; }).catch(function(){ M.rEnd=-1; });
+}
+function retryRes(mt,team,res){   /* si no se pudo guardar el resultado del turno (red, choque), se vuelve a intentar (hasta 6 veces) */
+  var key=M.turnKey; if(!key) return; M.rtry=(M.rtryKey===key)?(M.rtry||0)+1:1; M.rtryKey=key; if(M.rtry>6) return;
+  setTimeout(function(){ if(M.turnKey===key && M.d && M.d.state==='play') result(M.d, mt, team, res.ok?res:Object.assign({},res,{__r:1})); }, 400*M.rtry);
+}
+/* 4-dic (Roberto: en Reaction Multi 'dan todo el rato y cuando sale el rojo hacen un tiempazo'). En las apps SORPRESA (el estimulo sale
+   de golpe en un movil al azar) se aplican las reglas de Reaction. Si el movil se ha tocado hace menos de QUIET_MS, el estimulo espera a
+   que lleve HOLD_MS sin tocarse (tocar ahi no cuenta: puede ser la respuesta anterior) y despues una espera al azar WAIT_MIN-WAIT_MAX en
+   la que tocar = FALLO 'antes de tiempo'; con el movil quieto sale como siempre (si hay espera de sorpresa, tocar en ella tambien es fallo).
+   Responder en menos de MIN_RT ms = FALLO 'demasiado rapido'. En Grupos el que falla repite; en Individual termina. MPA.minRt lo cambia. */
+var MIN_RT=135, QUIET_MS=1000, HOLD_MS=400, WAIT_MIN=300, WAIT_MAX=900;
+function antiCheat(res){
+  if(!A().surprise || !res || !res.ok || res.rt==null) return res;
+  var mn=(A().minRt!=null)?A().minRt:MIN_RT, m='';
+  if(res.rt<mn) m='Demasiado rápido ('+Math.round(res.rt)+' ms): no vale anticiparse';
+  if(!m) return res;
+  warn(m); return {ok:false, msg:m, __w:1};
+}
+/* 10-dic (Roberto: en Processing 'das al azul y no cuenta, sigues dando'): al responder, el estimulo se quedaba en pantalla hasta que
+   llegaba el turno siguiente por la red y parecia que no habia contado. Ahora en cuanto cuenta se tapa con un check verde (y no acepta mas
+   toques hasta el turno siguiente); si es fallo sale el motivo en rojo. */
+function feedback(res){ var st=q('mxStage'); if(!st) return; var o=document.createElement('div'); o.className='mx-fb'+(res.ok?'':' ko'); o.innerHTML=(res.ok && !A().noCheck)?'&#10004;':''; if(res.ok && A().noCheck) o.style.background='none';   /* noCheck: el adaptador ensena el resultado */ st.appendChild(o); if(!res.ok && !res.__w) warn(res.msg||'Fallo'); }
+function warn(t){ var w=q('mxWarn'); if(!w){ w=document.createElement('div'); w.id='mxWarn'; w.style.cssText='position:absolute;left:50%;top:42%;transform:translate(-50%,-50%);z-index:20;background:#b03020;color:#fff;font:900 16px Arial,sans-serif;padding:12px 16px;border-radius:8px;text-align:center;max-width:85%;pointer-events:none;display:none;'; q('mxPlay').appendChild(w); } w.textContent=t; w.style.display='block'; clearTimeout(M.warnTo); M.warnTo=setTimeout(function(){ w.style.display='none'; }, 1800); }
+function runTurn(d, mt, team, wt){   /* turno de este movil (comun a Grupos, Individual y Duelos) */
+  dCss();
+  var P=q('mxPlay'), stage=q('mxStage'), key=d.round+':'+(team||0)+':'+mt.step+':'+(mt.tr||0);   /* nuevo intento tras un fallo = turno nuevo */
+  if(M.turnKey===key) return;
+  endTurn(); M.turnKey=key; M.idleKey=''; if(!A().surprise && !A().quiet){ P.classList.add('on'); sndOn(); }   /* quiet: el adaptador avisa cuando quiera con mpTurnOn() */
+  var cx=ctxOf(d,mt.step,team), doneCalled=false;
+  var cb=function(res){ if(doneCalled || M.turnKey!==key) return; doneCalled=true; res=antiCheat(res||{}); feedback(res); result(d, mt, team, res); };
+  if(A().surprise){   /* se ve como los demas moviles y, tras la espera, el estimulo de golpe */
+    var ci=Object.assign({}, cx, {playing:true}); try{ A().idle(stage, ci); }catch(e){}
+    var inner=null, tmo=0, pol=0, show=function(){ M.armed=null; if(M.turnKey!==key) return; M.stimAt=performance.now(); inner=A().active(stage, cx, cb); };
+    var arm=function(ms){ M.armed=function(){ M.armed=null; clearTimeout(tmo); warn('Has pulsado antes de tiempo'); cb({ok:false, msg:'Has pulsado antes de tiempo', __w:1}); }; if(ms>0) tmo=setTimeout(show, ms); else show(); };
+    if(d.kind==='grp'){   /* 10-dic (Roberto: 'iguala las esperas'): en Grupos y Duelos TODOS los equipos esperan lo mismo antes de cada estimulo,
+         sea cual sea su tamano: HOLD_MS sin tocar el movil + la espera al azar del paso (sorteada al empezar, igual para todos); tocar en esa
+         ultima parte = antes de tiempo. Antes los equipos de 3 o mas no esperaban y los de 1-2 si. */
+      var w0=(d.set && d.set.__w && d.set.__w[mt.step]!=null)?d.set.__w[mt.step]:500, ts0=performance.now();
+      pol=setInterval(function(){ if(M.turnKey!==key){ clearInterval(pol); return; } var nw=performance.now(); if(nw-(M.lastTap||0)>=HOLD_MS && nw-ts0>=HOLD_MS){ clearInterval(pol); pol=0; arm(w0); } }, 40);
+    }
+    else if(performance.now()-(M.lastTap||0)>=QUIET_MS) arm(wt);   /* Individual, movil quieto: como siempre */
+    else pol=setInterval(function(){ if(M.turnKey!==key){ clearInterval(pol); return; } if(performance.now()-(M.lastTap||0)>=HOLD_MS){ clearInterval(pol); pol=0; arm(Math.max(wt, Math.round(WAIT_MIN+Math.random()*(WAIT_MAX-WAIT_MIN)))); } }, 50);   /* tocado hace poco: espera a que lo suelten y luego espera al azar */
+    M.clean=function(){ clearTimeout(tmo); clearInterval(pol); M.armed=null; if(inner) inner(); };
+  } else M.clean=A().active(stage, cx, cb);
+}
+function result(d0, mt, team, res){
+  if(isDuel(d0)) return resultDuel(d0, mt, res);
+  var sid=M.sid, code=M.code, step0=mt.step;
+  if(M.busy) return; M.busy=true;
+  var R0=(d0.kind==='grp' && !isDuel(d0) && d0.tm)?d0.tm[team]:null, tot0=A().total(d0.cfg||{});
+  var fast=!!R0 && d0.state==='play' && !isEnd() && !R0.out && R0.active===sid && R0.step===step0;
+  if(fast && res.ok){   /* paso normal y tambien el ULTIMO (10-dic): update simple; quien gana lo decide el movil del entrenador (raceCheck) */
+    var p0=TP(d0,team), u0={}, m0=members(d0,team), o0;
+    u0[p0+'step']=step0+1; u0[p0+'prev']=sid; if(res.miss!=null) u0[p0+'miss']=Math.max(R0.miss||0,res.miss);
+    u0[p0+'hits.'+(step0+1)]={s:sid, at:'__TS__', rt:(res.rt==null?null:Math.round(res.rt)), pts:(res.pts==null?null:res.pts), x:(res.x==null?null:res.x)};
+    if(res.ko){ u0[p0+'fails']=(R0.fails||0)+res.ko; u0[p0+'pf.'+sid]=((R0.pf||{})[sid]||0)+res.ko; }   /* fallos dentro de un turno que se ha completado (Squares) */
+    if(step0+1>=tot0) u0[p0+'fin']='__TS__';   /* ha terminado: hora de llegada del servidor */
+    else if(A().fair || isElim(d0)) u0[p0+'active']=nextFair(m0, R0.hits, sid);
+    else { o0=(A().surprise && m0.length===2)?m0:m0.filter(function(x){ return x!==sid; }); if(!o0.length) o0=m0; u0[p0+'active']=o0[Math.floor(Math.random()*o0.length)]; }
+    T().up(code,u0).catch(function(){ M.busy=false; retryRes(mt,team,res); }); return;
+  }
+  if(fast && !res.ok && !A().failOut){   /* fallo que se repite: update simple */
+    if(!res.__r) sndFail(); var p1=TP(d0,team), u1={}; u1[p1+'try']=(R0.try||0)+1; u1[p1+'fails']=(R0.fails||0)+1; u1[p1+'pf.'+sid]=((R0.pf||{})[sid]||0)+1; u1[p1+'fail']={s:sid, msg:res.msg||'Fallo', at:'__TS__'}; u1[p1+'pg']='__DEL__';
+    T().up(code,u1).catch(function(){ M.busy=false; retryRes(mt,team,res); }); return;
+  }
+  if(res.ok){
+    T().tx(code,function(r){
+      if(!r || r.state!=='play') return null;
+      var tot=A().total(r.cfg||{}), u={}, p, o, m;
+      if(r.kind==='grp'){
+        var R=r.tm&&r.tm[team]; if(!R || R.out || R.active!==sid || R.step!==step0) return null;
+        p=TP(r,team); u[p+'step']=step0+1; u[p+'prev']=sid; if(res.miss!=null) u[p+'miss']=Math.max(R.miss||0,res.miss);   /* fallos acumulados (Ball) tambien con el acierto, por si mpMiss llega tarde */ u[p+'hits.'+(step0+1)]={s:sid, at:'__TS__', rt:(res.rt==null?null:Math.round(res.rt)), pts:(res.pts==null?null:res.pts), x:(res.x==null?null:res.x)};
+        if(isEnd()){
+          var others=teamsIn(r).filter(function(x){ return x!==team; }), alive0=others.filter(function(x){ return !r.tm[x].out; }), mxOut=-1;
+          others.forEach(function(x){ if(r.tm[x].out) mxOut=Math.max(mxOut, r.tm[x].step||0); });
+          if(!alive0.length && others.length && step0+1>mxOut){ u[p+'fin']='__TS__'; u.state='end'; u.win=team; u.end={r:'chain', at:'__TS__'}; }
+          else if(step0+1>=tot){ u[p+'fin']='__TS__'; u.state='end'; u.win=bestTeam(r,{t:team, step:step0+1, at:Date.now()}); u.end={r:'chain', at:'__TS__'}; }
+          else u[p+'active']=A().fair?nextFair(members(r,team), R.hits, sid):members(r,team).filter(function(x){ return x!==sid; })[0]||sid;
+          u[p+'pg']='__DEL__';
+          return u;
+        }
+        if(step0+1>=tot && isPts()){   /* por puntos: este equipo termina y espera; al terminar todos gana el que mas suma (empate: el que antes termino) */
+          u[p+'fin']='__TS__';
+          var rest=teamsIn(r).filter(function(x){ return x!==team && !r.tm[x].out && !r.tm[x].fin; });
+          if(!rest.length){ var best=0, bp=-1, bf=Infinity; teamsIn(r).forEach(function(x){ if(r.tm[x].out) return; var pp=teamPts(r,x)+(x===team?(res.pts||0):0), ff=(x===team)?Infinity:(r.tm[x].fin||Infinity); if(pp>bp || (pp===bp && ff<bf)){ bp=pp; bf=ff; best=x; } }); u.state='end'; u.win=best; u.end={r:'pts', at:'__TS__'}; }
+        }
+        else if(step0+1>=tot){ u[p+'fin']='__TS__'; u.state='end'; u.win=team; u.end={r:'done', at:'__TS__'}; }
+        else if(A().fair || isElim(r)) u[p+'active']=nextFair(members(r,team), R.hits, sid);
+        else { m=members(r,team); o=(A().surprise && m.length===2)?m:m.filter(function(x){ return x!==sid; }); if(!o.length) o=m; u[p+'active']=o[Math.floor(Math.random()*o.length)]; }
+        return u;
+      }
+      if(r.active!==sid || r.step!==step0) return null;
+      u.step=step0+1; u.prev=sid; if(res.miss!=null) u.miss=Math.max(r.miss||0,res.miss); u['hits.'+(step0+1)]={s:sid, at:'__TS__', rt:(res.rt==null?null:Math.round(res.rt)), pts:(res.pts==null?null:res.pts), x:(res.x==null?null:res.x)};
+      if(step0+1>=tot){ u.state='end'; u.end={r:'done', at:'__TS__'}; }
+      else if(A().fair) u.active=nextFair(stations(r), r.hits, sid);
+      else { o=(A().surprise && stations(r).length===2)?stations(r):stations(r).filter(function(x){ return x!==sid; }); u.active=o[Math.floor(Math.random()*o.length)]; }
+      return u;
+    }).catch(function(){ M.busy=false; retryRes(mt,team,res); });
+  } else {
+    if(!res.__r) sndFail();
+    T().tx(code,function(r){
+      if(!r || r.state!=='play') return null;
+      var u={};
+      if(r.kind==='grp'){
+        var R=r.tm&&r.tm[team]; if(!R || R.out || R.active!==sid || R.step!==step0) return null;
+        /* 2-dic (Roberto): el fallo NO elimina: ese turno no suma y QUIEN FALLA LO VUELVE A HACER (mismo turno, nuevo intento) hasta acertar.
+           Sin tope de fallos: si falla mucho, pierde la carrera. try = intento (cambia la clave del turno), fails = fallos del equipo, pf = por jugador */
+        var p=TP(r,team); u[p+'try']=(R.try||0)+1; u[p+'fails']=(R.fails||0)+1; u[p+'pf.'+sid]=((R.pf||{})[sid]||0)+1; u[p+'fail']={s:sid, msg:res.msg||'Fallo', at:'__TS__'}; u[p+'pg']='__DEL__';
+        if(!A().failOut) return u;
+        u[p+'out']=true;
+        var alive=teamsIn(r).filter(function(x){ return x!==team && !r.tm[x].out; });
+        if(isEnd()){
+          var mo=R.step||0; teamsIn(r).forEach(function(x){ if(x!==team && r.tm[x].out) mo=Math.max(mo, r.tm[x].step||0); });
+          if(!alive.length){ u.state='end'; u.win=bestTeam(r); u.end={r:'chain', at:'__TS__'}; }
+          else if(alive.length===1 && (r.tm[alive[0]].step||0)>mo){ u.state='end'; u.win=alive[0]; u.end={r:'chain', at:'__TS__'}; }
+          return u;
+        }
+        if(alive.length<=1){ u.state='end'; u.win=alive.length?alive[0]:0; u.end={r:'last', at:'__TS__'}; }
+        return u;
+      }
+      return {state:'end', end:{r:'wrong', s:sid, msg:res.msg||'Fallo', at:'__TS__'}};
+    }).catch(function(){ M.busy=false; retryRes(mt,team,res); });
+  }
+}
+/* ================= DUELOS 1 CONTRA 1 (3-dic-2026; marcador por equipos desde el 17-dic, Roberto) =================
+   Multi-Grupos con 2 equipos en formato "1 contra 1". En la sala el entrenador empareja: cada jugador se enfrenta al que esta en su misma
+   posicion del otro equipo; tocar dos jugadores del MISMO equipo los cambia de sitio, tocar dos veces el mismo lo pasa al otro equipo y
+   "Al azar" baraja. Con equipos desiguales los que sobran se suman a un duelo (2 contra 1) y ese lado cuenta con su MEJOR resultado.
+   Todos los duelos se juegan A LA VEZ: cada jugador hace el ejercicio entero en su movil (el mismo para todos). Por tiempo gana el duelo
+   quien antes termina; por puntos (MPA.metric 'pts') el que mas suma. Un fallo se repite (como en Grupos).
+   17-dic (Roberto): UN JUEGO = una ronda con todos los duelos, y lo gana el EQUIPO con mas duelos ganados. Con duelos PARES puede haber
+   empate (2-2): entonces se compara al MAS LENTO de cada equipo y gana el equipo cuyo mas lento haya sido mas rapido (por puntos: cuyo
+   peor jugador tenga mas puntos). Por eso, mientras el empate sea posible, quien pierde su duelo SIGUE hasta terminar. Con duelos
+   IMPARES no puede haber empate y quien pierde para. Juegos -> sets -> partido, con el mismo marcador que la carrera (d.sc, mBoard).
+   Las parejas se pueden cambiar en la sala entre juego y juego.
+   Datos: d.duel; d.ord {1:[sid],2:[sid]} (orden para emparejar); d.dm {pairs:[{a:[sid],b:[sid]}], w:{pareja:{a,b}} (duelos ganados en el
+   partido)}; en cada juego d.ps {sid:{step, fin, hits, try, fails}} (cada jugador escribe SOLO lo suyo, con update sin transaccion) y al
+   acabar d.dres {res:{duelo:'a'|'b'}, na, nb, tie, sa, sb} (sa/sb = el mas lento de cada equipo). El movil del ENTRENADOR cierra el juego. */
+function isDuel(d){ return !!(d && d.kind==='grp' && d.duel); }
+function dOrder(d,t){ var m=members(d,t), o=(((d.ord||{})[t])||[]).filter(function(s){ return m.indexOf(s)>=0; }); m.forEach(function(s){ if(o.indexOf(s)<0) o.push(s); }); return o; }
+function mkPairs(d){ var A1=dOrder(d,1), B1=dOrder(d,2), n=Math.min(A1.length,B1.length), P=[], i; if(!n) return P;   /* un equipo sin jugadores: aun no hay duelos */
+  for(i=0;i<n;i++) P.push({a:[A1[i]], b:[B1[i]]}); for(i=n;i<A1.length;i++) P[(i-n)%n].a.push(A1[i]); for(i=n;i<B1.length;i++) P[(i-n)%n].b.push(B1[i]); return P; }
+function dKey(p){ return p.a.join('_')+'-'+p.b.join('_'); }
+function dActList(d){ return (((d.dm||{}).pairs)||[]).map(function(p,k){ return {k:k, a:p.a, b:p.b}; }); }
+function dMine(d,sid){ var L=dActList(d), i; for(i=0;i<L.length;i++){ if(L[i].a.indexOf(sid)>=0) return {p:L[i], side:'a'}; if(L[i].b.indexOf(sid)>=0) return {p:L[i], side:'b'}; } return null; }
+function dPts(P){ var H=(P&&P.hits)||{}, k, s=0; for(k in H) s+=(H[k].pts||0); return s; }
+function dSideBest(d,ids){   /* mejor de un lado: por tiempo el que antes termina (o el que mas lleva); por puntos el que mas suma */
+  var b=null;
+  ids.forEach(function(s){ var P=(d.ps||{})[s]; if(!P || P.gone) return; var v={s:s, fin:P.fin||0, step:P.step||0, pts:dPts(P)};
+    if(!b) b=v;
+    else if(isPts()){ if(v.pts>b.pts || (v.pts===b.pts && (v.fin||Infinity)<(b.fin||Infinity))) b=v; }
+    else if((v.fin && (!b.fin || v.fin<b.fin)) || (!v.fin && !b.fin && v.step>b.step)) b=v; });
+  return b;
+}
+function dWinner(d,p){   /* 'a' o 'b' si el duelo de este juego ya esta decidido; '' si no */
+  var A1=dSideBest(d,p.a), B1=dSideBest(d,p.b); if(!A1||!B1) return A1?'a':'b';   /* un lado sin nadie (se han ido): pierde */
+  if(isPts()){ var all=p.a.concat(p.b).every(function(s){ var P=(d.ps||{})[s]||{}; return P.fin || P.gone; }); if(!all) return ''; return (A1.pts>B1.pts || (A1.pts===B1.pts && A1.fin<=B1.fin))?'a':'b'; }
+  if(A1.fin && (!B1.fin || A1.fin<=B1.fin)) return 'a'; if(B1.fin) return 'b'; return '';
+}
+function dSlow(d,L,sd){   /* el mas lento de un equipo (de cada lado cuenta su mejor); fin 0 = aun no ha terminado; gone = lados sin nadie */
+  var w=null, g=0;
+  L.forEach(function(p){ var v=dSideBest(d,p[sd]); if(!v){ g++; return; }
+    if(!w){ w=v; return; }
+    if(isPts()){ if(v.pts<w.pts || (v.pts===w.pts && (v.fin||Infinity)>(w.fin||Infinity))) w=v; }
+    else if(!v.fin && !w.fin){ if(v.step<w.step) w=v; }
+    else if(!v.fin || (w.fin && v.fin>w.fin)) w=v; });
+  w=w||{s:'',fin:0,step:0,pts:0}; w.gone=g; return w;
+}
+function dRes(d){   /* resultado del juego: duelos de cada equipo y ganador ('' si aun no se sabe) */
+  var L=dActList(d), r={res:{}, na:0, nb:0, open:0, tie:false, win:''}, a, b;
+  L.forEach(function(p){ var w=dWinner(d,p); r.res[p.k]=w; if(w==='a') r.na++; else if(w==='b') r.nb++; else r.open++; });
+  r.may=L.length%2===0 && r.na<=L.length/2 && r.nb<=L.length/2;   /* el empate aun es posible */
+  if(!L.length || r.open) return r;
+  if(r.na!==r.nb){ r.win=r.na>r.nb?'a':'b'; return r; }
+  r.tie=true; a=r.sa=dSlow(d,L,'a'); b=r.sb=dSlow(d,L,'b');
+  if(a.gone!==b.gone) r.win=a.gone<b.gone?'a':'b';
+  else if(isPts()) r.win=(a.pts>b.pts || (a.pts===b.pts && a.fin<=b.fin))?'a':'b';
+  else if(a.fin && (!b.fin || a.fin<=b.fin)) r.win='a';
+  else if(b.fin) r.win='b';
+  return r;
+}
+function tOf(d,s){ return ((d.pl||{})[s]||{}).t||0; }
+function dIni(d,s){ return esc(((d.pl||{})[s]||{}).ini||((d.dm||{}).ini||{})[s]||'?'); }
+function dNames(d,ids){ return ids.map(function(s){ return dIni(d,s); }).join(' + '); }
+function dVal(d,s){ var P=(d.ps||{})[s]||{}; if(isPts()) return f1(hMed(P.hits)); if(P.fin && d.tPlay) return secs(P.fin-d.tPlay); if(P.gone) return 'se ha ido'; return shown(P.step||0)+'/'+shown(total(d)); }
+function dCss(){ if(q('mpx-duel-css')) return; var s=document.createElement('style'); s.id='mpx-duel-css'; s.textContent=[
+  '#mpx .mx-m.sel{background:#F5C400;}',
+  '#mpx .mx-fb{position:absolute;inset:0;z-index:15;display:flex;align-items:center;justify-content:center;font:900 96px Arial,sans-serif;color:#1e8a3c;background:rgba(255,255,255,.6);border-radius:8px;}#mpx .mx-fb.ko{background:rgba(176,48,32,.15);}',
+  '#mpx .mx-k{font-style:normal;font-weight:900;margin-left:8px;color:#b03020;cursor:pointer;}',
+  '#mpx .mx-duels{width:100%;}#mpx .mx-du{display:flex;align-items:center;gap:7px;font:900 15px Arial,sans-serif;padding:4px 2px;border-top:1px solid #e4e4e4;}',
+  '#mpx .mx-du:first-of-type{border-top:0;}#mpx .mx-du.me{background:#fff5cc;}#mpx .mx-du i{font:900 10px Arial,sans-serif;font-style:normal;color:#777;text-transform:uppercase;}',
+  '#mpx .mx-du .mx-dn{min-width:1.3em;color:#777;font-size:12px;}',
+  /* 17-dic: duelos en juego y resultados: un bloque por juego (marcador grande arriba, una fila por duelo con los dos jugadores enfrentados) */
+  '#mpx .dz{width:100%;max-width:560px;border:3px solid #111;border-radius:12px;overflow:hidden;background:#fff;color:#111;flex:none;}',
+  '#mpx .dz-s{display:grid;grid-template-columns:1fr auto 1fr;align-items:stretch;}#mpx .dz-s>div{display:flex;align-items:center;justify-content:center;min-width:0;padding:7px 8px;font:900 16px Arial,sans-serif;text-transform:uppercase;}',
+  '#mpx .dz-s>div span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}#mpx .dz-s .n{background:#111;color:#fff;font-size:34px;line-height:1;padding:8px 14px;font-variant-numeric:tabular-nums;white-space:nowrap;}',
+  '#mpx .dz-r{display:grid;grid-template-columns:1fr 46px 1fr;border-top:1px solid #dcdcd8;}#mpx .dz-r.me{box-shadow:inset 0 0 0 3px #111;}',
+  '#mpx .dz-p{position:relative;min-width:0;padding:6px 9px;background:#fff;color:#6b6b67;overflow:hidden;text-align:left;}#mpx .dz-p.b{text-align:right;}',
+  '#mpx .dz-p b{display:block;font:900 17px Arial,sans-serif;line-height:20px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}#mpx .dz-p small{display:block;font:800 12px Arial,sans-serif;line-height:15px;font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}',
+  '#mpx .dz-p.w{color:var(--t);background:var(--c);}#mpx .dz-p.o{color:#111;}#mpx .dz-p i{position:absolute;left:0;bottom:0;height:5px;background:var(--k);transition:width .3s;}#mpx .dz-p.b i{left:auto;right:0;}',
+  '#mpx .dz-m{display:flex;flex-direction:column;align-items:center;justify-content:center;background:#f4f4f1;font:900 12px Arial,sans-serif;color:#555;font-variant-numeric:tabular-nums;}#mpx .dz-m small{font:800 9px Arial,sans-serif;color:#777;}',
+  '#mpx .dz-t{border-top:3px solid #111;background:#ffd34d;color:#111;padding:8px 9px;text-align:center;font:900 14px Arial,sans-serif;line-height:1.3;}#mpx .dz-t small{display:block;font:700 12px Arial,sans-serif;margin:3px 0;}',
+  '#mpx .dz-t.inf{background:#f4f4f1;border-top:2px solid #111;font-size:13px;}#mpx .dz-t u{text-decoration:none;padding:2px 7px;border-radius:4px;color:#fff;}',
+  '#mpx .dz-p.sl{box-shadow:inset 0 0 0 4px #f5b800;color:#111;}#mpx .dz-p.w.sl{color:var(--t);}',
+  '#mpx .mx-dir .dz{max-width:760px;}#mpx .dzv{flex:1;min-height:0;width:100%;display:flex;flex-direction:column;align-items:center;justify-content:safe center;gap:10px;overflow:auto;position:relative;padding:4px 2px;box-sizing:border-box;}',
+  '#mpx .dz-h{font:900 12px Arial,sans-serif;letter-spacing:.12em;text-transform:uppercase;color:#555;text-align:center;}',
+  /* si no cabe (endFit): primero una sola linea por jugador; despues, mas baja */
+  '#mpx .ef1 .dz-p{display:flex;align-items:baseline;gap:7px;padding:5px 9px;}#mpx .ef1 .dz-p.b{flex-direction:row-reverse;}#mpx .ef1 .dz-p small{flex:1;}#mpx .ef1 .dz-p b{flex:none;max-width:72%;}#mpx .ef1 .dz-m small{display:none;}#mpx .ef1 .dz-s .n{font-size:28px;padding:6px 12px;}',
+  '#mpx .ef2 .dz-p{padding:2px 9px;}#mpx .ef2 .dz-t{font-size:13px;padding:5px 7px;}#mpx .ef2 .dz-lg{display:none;}',
+  '#mpx #mxEndS .dz{margin:8px auto 0;}#mpx #mxEndS .dz-lg{font:900 14px Arial,sans-serif;color:#111;margin-top:5px;}',
+  '@media (min-width:700px){#mpx .mx-dir .dz-p b{font-size:26px;line-height:32px;}#mpx .mx-dir .dz-p small{font-size:16px;line-height:20px;}#mpx .mx-dir .dz-s .n{font-size:60px;}#mpx .mx-dir .dz-s>div{font-size:24px;}#mpx .mx-dir .dz-r{grid-template-columns:1fr 70px 1fr;}#mpx .mx-dir .dz-m{font-size:16px;}#mpx .mx-dir .dz-t{font-size:20px;}#mpx .mx-dir .dz-t small{font-size:15px;}}',
+  /* 17-dic: ELIMINACION: jugadores de cada equipo en pie y tachados */
+  '#mpx .el{width:100%;border-radius:12px;overflow:hidden;border:3px solid #111;background:#fff;color:#111;text-align:center;flex:none;}',
+  '#mpx .el-r{display:flex;align-items:stretch;border-top:1px solid #dcdcd8;}#mpx .el-n{flex:none;width:29%;min-width:0;display:flex;align-items:center;padding:0 5px 0 8px;border-left:9px solid #111;font:900 14px Arial,sans-serif;text-align:left;}#mpx .el-n span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}',
+  '#mpx .el-p{flex:1;min-width:0;display:flex;flex-wrap:wrap;gap:5px;padding:7px 6px;align-items:center;}#mpx .el-c{flex:none;width:44px;display:flex;align-items:center;justify-content:center;font:900 26px Arial,sans-serif;background:#efefeb;font-variant-numeric:tabular-nums;}',
+  '#mpx .el-j{font:900 14px Arial,sans-serif;padding:5px 8px;border-radius:6px;border:2px solid transparent;}#mpx .el-j.off{background:#e9e9e5!important;color:#777!important;text-decoration:line-through;}',
+  '#mpx .el-j.now{background:#fff!important;color:#d02020!important;border-color:#d02020!important;text-decoration:line-through;animation:elnw .7s 3;}@keyframes elnw{50%{background:#ffd0c8;}}',
+  '#mpx .el-r.lost{opacity:.6;}#mpx .el-r.win .el-n,#mpx .el-r.win .el-c{background:#ffd34d;}',
+  '#mpx .mr-bn .el{max-width:400px;margin:4px 0;}@media (min-width:700px){#mpx .mr-bn .el{max-width:620px;}#mpx .mr-bn .el-j{font-size:20px;padding:8px 12px;}#mpx .mr-bn .el-n{font-size:20px;}#mpx .mr-bn .el-c{width:70px;font-size:40px;}}',
+  '@media (prefers-reduced-motion:reduce){#mpx .el-j.now{animation:none;}}'
+ ].join(''); document.head.appendChild(s); }
+function dRule(n){   /* como se decide el juego, segun los duelos que haya */
+  if(!n) return '';
+  if(n%2) return n===1?'Un duelo: quien lo gana, gana el juego.':n+' duelos: gana el juego el equipo que gane '+((n+1)/2)+' o más.';
+  return n+' duelos: si quedan '+(n/2)+' a '+(n/2)+', gana el equipo cuyo jugador '+(isPts()?'con la media más baja la tenga mejor.':'más lento sea más rápido. Si pierdes tu duelo, sigue hasta terminar.');
+}
+function lobbyDuel(d){
+  dCss();
+  var coach=M.role==='coach', me=d.pl&&d.pl[M.sid], P=mkPairs(d), h='', t, i, ms, base=M.code.slice(1);
+  q('mxLCode').style.display='none'; q('mxLCodeL').style.display='none';
+  for(t=1;t<=2;t++){
+    if(!coach && (!me || me.t!==t)) continue;
+    ms=dOrder(d,t);
+    h+='<div class="mx-team"><div class="mx-th" style="background:'+TEAMS[t].c+';color:'+TEAMS[t].t+'"><span>'+(coach?'':'Equipo ')+esc(tname(d,t))+'</span><b>'+base+t+'</b></div><div class="mx-ms">';
+    for(i=0;i<ms.length;i++) h+=(coach?'<button type="button" class="mx-m'+(M.dsel===ms[i]?' sel':'')+'" data-a="dsel" data-sid="'+ms[i]+'">':'<span class="mx-m">')+(i+1)+'. '+dIni(d,ms[i])+(ms[i]===M.sid?' *':'')+(coach?'<i class="mx-k" data-a="kick" data-sid="'+ms[i]+'">&#10005;</i></button>':'</span>');
+    if(!ms.length) h+='<i class="mx-none">Sin jugadores</i>';
+    h+='</div></div>';
+  }
+  h+='<div class="mx-card mx-duels"><div class="mx-lbl">Duelos</div>';
+  if(!P.length) h+='<i class="mx-none">Hacen falta jugadores en los dos equipos</i>';
+  P.forEach(function(p,k){ var mine=p.a.indexOf(M.sid)>=0 || p.b.indexOf(M.sid)>=0;
+    h+='<div class="mx-du'+(mine?' me':'')+'"><span class="mx-dn">'+(k+1)+'</span><span style="color:'+TEAMS[1].k+'">'+dNames(d,p.a)+'</span><i>vs</i><span style="color:'+TEAMS[2].k+'">'+dNames(d,p.b)+'</span></div>'; });
+  if(P.length) h+='<div class="mx-hint">'+esc(dRule(P.length))+'</div>';
+  h+='</div>';
+  if(coach && P.length>1) h+='<div class="mx-rbrow"><div class="mx-rb"><button type="button" class="blk" data-a="dshuf">Al azar</button></div></div>';
+  q('mxLList').innerHTML=h;
+  var my=P.filter(function(p){ return p.a.indexOf(M.sid)>=0 || p.b.indexOf(M.sid)>=0; })[0];
+  q('mxLHead').textContent=coach?('Entrenador · 1 contra 1 · '+(d.open?'sala abierta':'sala cerrada')):('Eres '+((me&&me.ini)||'?')+(my?' · te enfrentas a '+((my.a.indexOf(M.sid)>=0?my.b:my.a).map(function(s){ return (d.pl[s]||{}).ini||'?'; }).join(' + ')):''));
+  var ok=P.length>0;
+  q('mxLInfo').textContent=coach?(!ok?'Hacen falta jugadores en los dos equipos':'Toca dos jugadores del mismo equipo para cambiarlos de duelo; el mismo dos veces, para cambiarlo de equipo'):'Esperando a que el entrenador empiece';
+  q('mxStartW').style.display=coach?'':'none'; q('mxZeroW').style.display=coach?'':'none'; M.canStart=ok; q('mxLInfo').style.color='';
+  view('lobby');
+}
+function dsel(sid){
+  var d=M.d; if(M.role!=='coach' || !d) return;
+  var a=M.dsel;
+  if(!a){ M.dsel=sid; return lobbyDuel(d); }
+  M.dsel='';
+  if(a===sid) return move(sid);   /* el mismo dos veces: al otro equipo */
+  var ta=tOf(d,a), tb=tOf(d,sid);
+  if(ta!==tb){ M.dsel=sid; return lobbyDuel(d); }   /* de otro equipo: pasa a ser el elegido */
+  var o=dOrder(d,ta), i=o.indexOf(a), j=o.indexOf(sid); o[i]=sid; o[j]=a;
+  lobbyDuel(d);
+  T().tx(M.code,function(r){ if(!r || r.state==='play' || r.state==='count') return null; var u={}; u['ord.'+ta]=o; return u; }).catch(function(){});
+}
+function dshuf(){
+  var d=M.d; if(M.role!=='coach' || !d) return;
+  var u={}; M.dsel='';
+  [1,2].forEach(function(t){ var o=dOrder(d,t), i, j, x; for(i=o.length-1;i>0;i--){ j=Math.floor(Math.random()*(i+1)); x=o[i]; o[i]=o[j]; o[j]=x; } u['ord.'+t]=o; });
+  T().tx(M.code,function(r){ if(!r || r.state==='play' || r.state==='count') return null; return u; }).catch(function(){});
+}
+function startDuel(d,rnd){
+  var P=mkPairs(d); if(!P.length) return null;
+  var champ=!!(d.sc && d.sc.champ) || (d.state==='end' && !!scNow(d).champ);
+  var ps={}, ini={}, W=champ?{}:((d.dm||{}).w||{});   /* partido nuevo: los duelos del partido, a cero */
+  P.forEach(function(p){ p.a.concat(p.b).forEach(function(s){ ps[s]={step:0, fin:0, hits:{}, try:0, fails:0}; ini[s]=(d.pl[s]||{}).ini||'?'; }); });
+  var sg=A().newSet(d.cfg||{},'grp',[]); if(A().surprise) sg.__w=surpW(d.cfg);
+  return {state:'count', rdy:{}, go:0, ax:axNew(), set:sg, round:rnd, tPlay:0, win:0, end:{}, dm:{pairs:P, w:W, ini:ini}, ps:ps, dres:{}, sc:scNext(d)};
+}
+function resultDuel(d0, mt, res){
+  var sid=M.sid, step0=mt.step, me=(d0.ps||{})[sid]; if(M.busy || !me || (me.step||0)!==step0 || me.fin) return; M.busy=true;
+  var u={}, p='ps.'+sid+'.';
+  if(res.ok){ u[p+'step']=step0+1; u[p+'hits.'+(step0+1)]={s:sid, at:'__TS__', rt:(res.rt==null?null:Math.round(res.rt)), pts:(res.pts==null?null:res.pts), x:(res.x==null?null:res.x)}; if(res.ko) u[p+'fails']=(me.fails||0)+res.ko; if(step0+1>=total(d0)) u[p+'fin']='__TS__'; }
+  else { sndFail(); u[p+'try']=(me.try||0)+1; u[p+'fails']=(me.fails||0)+1; u[p+'fail']={msg:res.msg||'Fallo', at:'__TS__'}; }
+  T().up(M.code,u).catch(function(){ M.busy=false; });
+}
+/* duelo por puntos con la misma media en los dos lados, ya terminado: decide la velocidad */
+function dTie(d,p){ var a=dSideBest(d,p.a)||{}, b=dSideBest(d,p.b)||{}; return isPts() && !!a.fin && !!b.fin && a.pts===b.pts && !!d.tPlay; }
+/* bloque de un juego de duelos (en directo y en los resultados). R = dRes() o lo guardado al acabar */
+function dzHtml(d,R,live){
+  var L=dActList(d), tot=total(d)||1, W=((d.dm||{}).w)||{}, h, sl=R.tie?[(R.sa||{}).s,(R.sb||{}).s]:[];
+  function side(p,sd){
+    var ids=p[sd], t=sd==='a'?1:2, X=TEAMS[t], w=R.res[p.k], b=dSideBest(d,ids)||{}, P=(d.ps||{})[b.s]||{}, v, f, k=Math.round(100*Math.min(1,(b.step||0)/tot));
+    v=(ids.length>1 && !live)?ids.map(function(s){ return dVal(d,s); }).join(' · '):dVal(d,b.s||ids[0]);
+    if(dTie(d,p) && P.fin) v=secs(P.fin-d.tPlay);
+    f=P.fails?' · '+P.fails+(P.fails===1?' fallo':' fallos'):'';
+    return '<div class="dz-p '+sd+(w===sd?' w':(w?'':' o'))+((b.s && sl.indexOf(b.s)>=0)?' sl':'')+'" style="--c:'+X.c+';--t:'+X.t+';--k:'+X.k+'"><b>'+dNames(d,ids)+'</b><small>'+esc(v+f)+'</small>'+((live && !P.fin)?'<i style="width:'+k+'%"></i>':'')+'</div>';
+  }
+  h='<div class="dz"><div class="dz-s"><div style="background:'+TEAMS[1].c+';color:'+TEAMS[1].t+'"><span>'+esc(tname(d,1))+'</span></div><div class="n">'+R.na+' - '+R.nb+'</div><div style="background:'+TEAMS[2].c+';color:'+TEAMS[2].t+'"><span>'+esc(tname(d,2))+'</span></div></div>';
+  L.forEach(function(p){ var m=W[dKey(p)], mid=(!live && m && (m.a+m.b)>1)?m.a+'-'+m.b+'<small>partido</small>':(dTie(d,p)?f1(hMed(((d.ps||{})[p.a[0]]||{}).hits))+'<small>empate</small>':'vs');
+    h+='<div class="dz-r'+((p.a.indexOf(M.sid)>=0||p.b.indexOf(M.sid)>=0)?' me':'')+'">'+side(p,'a')+'<div class="dz-m">'+mid+'</div>'+side(p,'b')+'</div>'; });
+  if(R.tie && R.win){ var wt=R.win==='a'?1:2, A1=R.sa||{}, B1=R.sb||{};
+    h+='<div class="dz-t">Empate a '+R.na+': '+(isPts()?'se compara la media más baja':'decide el más lento')+' de cada equipo<small><u style="background:'+TEAMS[1].c+'">'+dIni(d,A1.s)+' '+esc(dVal(d,A1.s))+'</u> vs <u style="background:'+TEAMS[2].c+'">'+dIni(d,B1.s)+' '+esc(dVal(d,B1.s))+'</u></small>Juego para '+esc(tname(d,wt))+'</div>'; }
+  else if(live && R.tie) h+='<div class="dz-t">Empate a '+R.na+': gana el equipo que termine antes con todos</div>';
+  else if(live && L.length>1) h+='<div class="dz-t inf">'+(L.length%2?'Gana el juego quien llegue a '+((L.length+1)/2)+' duelos':(R.may?'Si hay empate, '+(isPts()?'se compara la media más baja':'decide el más lento')+' de cada equipo':'Juego decidido: terminan los duelos que faltan'))+'</div>';
+  return h+'</div>';
+}
+function dSaved(d){ var r=d.dres; return (r && r.res)?Object.assign({win:r.w},r):dRes(d); }
+function playDuel(d){
+  dCss();
+  var P=q('mxPlay'), stage=q('mxStage'), me=d.pl&&d.pl[M.sid], mi=dMine(d,M.sid), playing=d.state==='play';
+  P.classList.remove('race'); P.classList.toggle('dir', !mi);
+  if(me) P.style.setProperty('--mxc',TEAMS[me.t].f); else P.style.removeProperty('--mxc');
+  if(!mi){ endTurn(); M.dBn=0; q('mxWho').innerHTML=me?chip(me.t, esc(tname(d,me.t))+' · '+esc(me.ini||'?')):'1 contra 1'; progTxt(''); q('mxDir').innerHTML='<div class="dzv"><div class="dz-h">'+esc(A().modeTxt?A().modeTxt(d.cfg||{}):'')+'</div>'+dzHtml(d,dRes(d),true)+'</div>'; return; }
+  var opp=mi.side==='a'?mi.p.b:mi.p.a, mine=(d.ps||{})[M.sid]||{}, ob=dSideBest(d,opp)||{}, w=dWinner(d,mi.p), mt=myTurn(d);
+  q('mxWho').innerHTML=chip(me.t, esc(me.ini||'?')+' vs '+esc(opp.map(function(s){ return (d.pl[s]||{}).ini||'?'; }).join('+')));
+  P.classList.toggle('med', isPts() && !w);
+  if(w) progTxt(w===mi.side?'&iexcl;Ganas!':(mt?'<span style="color:#b03020">Pierdes: &iexcl;SIGUE!</span>':'Pierdes'));   /* con duelos pares el que pierde sigue: su tiempo puede decidir el desempate */
+  else if(isPts()) tiles(q('mxProg'), medOrd([{t:me.t, m:hMed(mine.hits)},{t:me.t===1?2:1, m:Math.max.apply(null, opp.map(function(s){ return hMed(((d.ps||{})[s]||{}).hits); }))}]), 'mdd'+d.round, me.t);
+  else { var dt=total(d)||1, dv=function(P0){ return isPts()?dPts(P0)/(dt*100):shown((P0||{}).step||0)/(shown(dt)||1); };
+    lines([{t:me.t, f:dv(mine)},{t:me.t===1?2:1, f:dv((d.ps||{})[ob.s]||{})}], 'd'+d.round); }   /* 14-dic: dos lineas, la tuya y la de tu rival */
+  if(mt){ runTurn(d, mt, me.t, A().surprise?((d.set && d.set.__w && d.set.__w[mt.step]!=null)?d.set.__w[mt.step]:500):0); return; }   /* solo en su movil: con sorpresa, espera al azar antes de cada estimulo */
+  if(M.turnKey) endTurn();
+  var ik=d.round+':'+d.state+':'+(mine.step||0)+':'+(mine.fin?'f':'')+':'+w+':'+(mine.try||0);
+  var c2=ctxOf(d,mine.step||0,me.t); c2.fin=!!mine.fin || !!w; c2.out=!!w && w!==mi.side; c2.playing=playing;
+  if(M.idleKey!==ik){ M.idleKey=ik; try{ A().idle(stage,c2); }catch(e){ console.warn(e); } }
+}
+function duelCheck(d){   /* movil del entrenador: cuando el juego esta decidido, lo cierra y apunta los duelos */
+  if(M.role!=='coach' || M.dEnd===d.round || !dRes(d).win) return;
+  M.dEnd=d.round;
+  T().tx(M.code,function(r){
+    if(!r || r.state!=='play' || r.round!==d.round || !isDuel(r)) return null;
+    var R=dRes(r); if(!R.win) return null;
+    var D=JSON.parse(JSON.stringify(r.dm||{})); D.w=D.w||{};
+    dActList(r).forEach(function(p){ var k=dKey(p), o=D.w[k]||(D.w[k]={a:0,b:0}); o[R.res[p.k]]++; });
+    function sl(v){ return v?{s:v.s||'', fin:v.fin||0, pts:v.pts||0}:null; }
+    return {state:'end', dm:D, dres:{res:R.res, na:R.na, nb:R.nb, tie:R.tie, sa:sl(R.sa), sb:sl(R.sb), w:R.win}, end:{r:'duel', at:'__TS__'}, win:R.win==='a'?1:2};
+  }).then(function(ok){ if(!ok) M.dEnd=-1; }).catch(function(){ M.dEnd=-1; });
+}
+function bnHtml(d,sub,bd){   /* cartel del ganador (el mismo en carrera, duelos y eliminacion) */
+  var W=TEAMS[d.win], wn=tname(d,d.win);
+  return '<div class="mr-bw"><div class="mr-medal"><div style="background:radial-gradient(circle at 35% 30%,'+W.l+' 0%,'+W.c+' 55%,#000 140%);color:'+W.t+'">1&ordm;</div></div>'
+    +'<b class="mr-w"'+(wn.length>7?' style="font-size:'+(bd?26:30)+'px"':'')+'>&iexcl;Gana<br><span style="color:'+W.k+'">'+esc(wn)+'</span>!</b><div class="mr-bt">'+esc(sub)+'</div><div class="mr-bl"></div></div>'+bd+'<div class="mr-tap">TOCA PARA VER RESULTADOS</div>';
+}
+function duelFin(d){   /* entrenador que solo dirige: cartel del ganador con el marcador del partido; al tocar, los resultados */
+  if(M.view!=='play' || !d.win || (d.end||{}).r==='stop' || dMine(d,M.sid)) return false;
+  if(M.dBn===d.round) return true;
+  M.dBn=d.round; timers(); M.tLocal=0; var R=dSaved(d);
+  q('mxDir').innerHTML='<div class="mr"><div class="dzv">'+dzHtml(d,R,false)+'</div><div class="mr-bn bd on" data-a="results">'+bnHtml(d,R.na+' - '+R.nb+' en duelos'+(R.tie?' · desempate':''),mBoard(d))+'</div></div>';
+  return true;
+}
+function endDuel(d){
+  dCss(); timers(); M.tLocal=0;
+  var e=d.end||{}, coach=M.role==='coach', me=d.pl&&d.pl[M.sid], R=dSaved(d), stop=e.r==='stop', mine=dMine(d,M.sid), tit, v=scNow(d), mw;
+  q('mxV_end').classList.add('grp');
+  if(stop){ tit='Partida parada'; R=Object.assign({},R,{tie:false, win:''}); }
+  else if(v.champ) tit=(me && me.t===v.champ)?'¡Habéis ganado el partido!':('Partido para '+tname(d,v.champ));
+  else tit=(me && me.t===d.win)?'¡Juego para vosotros!':('Juego para '+tname(d,d.win));
+  mw=!stop && mine && R.res[mine.p.k];
+  q('mxEndT').textContent=tit;
+  q('mxEndS').innerHTML='<div class="mq-md">'+'1 contra 1 &middot; '+esc(modeTxt(d).replace(/^Grupos · /,''))+'</div>'+(mw?'<div class="dz-lg">'+(mw===mine.side?'Has ganado tu duelo':'Has perdido tu duelo')+'</div>':'')+dzHtml(d,R,false);
+  q('mxEndTab').innerHTML=''; q('mxEndNet').textContent='';
+  q('mxTally').innerHTML=mBoard(d)+(coach?'<div class="mx-rbrow"><div class="mx-rb"><button type="button" class="blk" data-a="dlobby">Volver a la sala</button></div></div>':'');
+  q('mxAgainW').style.display=coach?'':'none'; q('mxZeroE').style.display=coach?'':'none';
+  view('end'); endFit();
+}
+/* ================= ELIMINACION (17-dic-2026, Roberto) =================
+   Tercer formato de Multi-Grupos. Se juega como la carrera de equipos; al acabar cada juego el equipo que PIERDE (con 3-4 equipos, el
+   ultimo) se queda sin su PEOR jugador, que ya no juega y mira la carrera. Pierde el equipo que se queda con 1 jugador (o, si el
+   entrenador lo elige, sin jugadores); gana el ultimo equipo que queda. No hay sets: la eliminacion entera es el partido.
+   Peor jugador: por tiempo, el de peor media por turno (si la carrera acaba en mitad de su turno y ya llevaba mas que su media, ese turno
+   tambien cuenta); por puntos, el que menos puntos hace por turno; en las apps de cadena, quien la corta. A igualdad, el que mas fallos tiene. Los turnos se reparten por igual.
+   Datos: d.elim {lim:1|0, n, out:{sid:{t,ini,n,v}}, to:{equipo:1}, over, win}. Como el marcador de sets, en los resultados se calcula al
+   vuelo (elNow) y se guarda al pulsar Start; d.elr = eliminado de ese juego, que fija el movil del entrenador. */
+function isElim(d){ return !!(d && d.kind==='grp' && d.elim); }
+function elFresh(lim){ return {lim:+lim||0, n:0, out:{}, to:{}, over:false, win:0}; }
+function elOut(d,s){   /* esta eliminado (o su equipo fuera). Tambien por iniciales: salir y volver a entrar no revive */
+  if(!isElim(d)) return false; var E=d.elim, O=E.out||{}, p=(d.pl||{})[s], k; if(!p) return false;
+  if((O[s] && O[s].t===p.t) || (E.to||{})[p.t]) return true;
+  for(k in O) if(O[k].t===p.t && O[k].ini===p.ini) return true; return false;
+}
+function elLast(d){ var ts=teamsIn(d).filter(function(t){ return t!==d.win; }); if(!ts.length) return 0; var o=rcOrder(d,ts); return o[o.length-1]; }
+function elWorst(d,t){
+  var R=(d.tm||{})[t]||{}, H=R.hits||{}, pf=R.pf||{}, ag={}, k, L=members(d,t), best=null, e=d.end||{};
+  if(isEnd() && R.fail && L.indexOf(R.fail.s)>=0) return {s:R.fail.s, tx:'cortó la cadena'};   /* hasta que fallen: cae quien falla */
+  L.forEach(function(s){ ag[s]={s:s, c:0, k:0, rt:0, p:0, f:pf[s]||0}; });
+  for(k in H){ var a=ag[H[k].s]; if(a){ a.c++; a.p+=(H[k].pts||0); if(H[k].rt!=null){ a.rt+=H[k].rt; a.k++; } } }
+  L.forEach(function(s){ var a=ag[s], v=null, tx='', pr, pe;
+    if(isPts()){ if(a.c){ v=-a.p/a.c; tx=Math.round(a.p/a.c)+' puntos por turno'; } }
+    else {
+      if(a.k) v=a.rt/a.k;
+      if(!A().perTap && R.active===s && !R.fin && e.at && d.tPlay){   /* perTap: rt = media por toque, no se compara con lo que lleva de turno */ pr=(H[R.step]&&H[R.step].at)||d.tPlay; pe=e.at-pr-(A().surprise?4000:500)   /* sorpresa: descontada la espera al azar */; if(v==null?pe>1000:pe>v) v=(a.rt+pe)/(a.k+1); }
+      if(v!=null) tx='media '+fmt(v);
+    }
+    if(v==null && a.f) v=isPts()?0:Infinity;
+    if(v==null) return;   /* no ha jugado ningun turno: no se le puede eliminar */
+    a.v=v; a.tx=tx+(a.f?(tx?' · ':'')+a.f+(a.f===1?' fallo':' fallos'):'');
+    if(!best || a.v>best.v || (a.v===best.v && a.f>best.f)) best=a; });
+  return best;
+}
+function elDone(d){ return d.state==='end' && (d.end||{}).r!=='stop' && d.elim.zr!==d.round; }
+function elPick(d){   /* quien cae en el juego que acaba de terminar */
+  if(d.elr && d.elr.r===d.round) return d.elr; if(!d.win) return null;
+  var t=elLast(d), w=t?elWorst(d,t):null; return w?{r:d.round, s:w.s, t:t, ini:((d.pl||{})[w.s]||{}).ini||'?', v:w.tx}:null;
+}
+function elRaw(d,t){ var p=d.pl||{}; return Object.keys(p).filter(function(s){ return p[s].t===t; }); }
+function elNow(d){
+  var E=JSON.parse(JSON.stringify(d.elim)), k, t, al=[], d2; E.out=E.out||{}; E.to=E.to||{}; delete E.now;
+  if(!elDone(d) || E.over) return E;
+  k=elPick(d); if(k){ E.n=(E.n||0)+1; E.out[k.s]={t:k.t, ini:k.ini, n:E.n, v:k.v||''}; E.now=k.s; }
+  d2=Object.assign({},d,{elim:E});
+  for(t=1;t<=(d.nT||2);t++){ if(E.to[t] || !(d.tm||{})[t] || d.tm[t].empty) continue; if(elRaw(d,t).filter(function(s){ return !elOut(d2,s); }).length>E.lim) al.push(t); else E.to[t]=1; }
+  if(al.length<=1){ E.over=true; E.win=al[0]||d.win||0; }
+  return E;
+}
+function elSave(E){ delete E.now; delete E.zr; return E.over?elFresh(E.lim):E; }
+function elCommit(d){   /* el entrenador fija al eliminado: si despues alguien se sale, el resultado no cambia */
+  if(M.role!=='coach' || !isElim(d) || !elDone(d) || (d.elr && d.elr.r===d.round) || M.elR===d.round) return;
+  var k=elPick(d); if(!k) return; M.elR=d.round;
+  T().tx(M.code,function(r){ return (r && r.state==='end' && r.round===d.round && !(r.elr && r.elr.r===r.round))?{elr:k}:null; }).catch(function(){ M.elR=-1; });
+}
+function elOk(d){ var ts=teamsIn(d); return ts.length>=2 && ts.every(function(t){ return members(d,t).length>d.elim.lim; }); }   /* todos los equipos con jugadores suficientes */
+function elRule(l){ return 'Cada juego, el equipo que pierde se queda sin su peor jugador. Pierde el equipo que se queda '+(l?'con 1 jugador':'sin jugadores')+'.'; }
+function elBoard(d){
+  dCss(); var E=elNow(d), h, t, o=(E.now && E.out[E.now])||null, a, d2=Object.assign({},d,{elim:Object.assign({},E,{to:{}})});
+  h='<div class="el"><div class="mb-h"><span>Eliminaci&oacute;n</span><small>Pierde quien se queda '+(E.lim?'con 1 jugador':'sin jugadores')+'</small></div>';
+  for(t=1;t<=(d.nT||2);t++){
+    var X=TEAMS[t], off=Object.keys(E.out).filter(function(s){ return E.out[s].t===t; }).sort(function(x,y){ return E.out[x].n-E.out[y].n; }), on=elRaw(d,t).filter(function(s){ return !elOut(d2,s); });
+    if(!off.length && !on.length) continue;
+    h+='<div class="el-r'+(E.over && E.win===t?' win':(E.to[t]?' lost':''))+'"><div class="el-n" style="border-left-color:'+(t===4?'#cfcfcb':X.c)+'"><span>'+esc(tname(d,t))+'</span></div><div class="el-p">';
+    on.forEach(function(s){ h+='<span class="el-j" style="background:'+X.c+';color:'+X.t+(t===4?';border-color:#888':'')+'">'+esc(d.pl[s].ini||'?')+'</span>'; });
+    off.forEach(function(s){ h+='<span class="el-j '+(s===E.now?'now':'off')+'">'+esc(E.out[s].ini||'?')+'</span>'; });
+    h+='</div><div class="el-c">'+on.length+'</div></div>';
+  }
+  if(E.over) a='<div class="mb-a win">'+(o?'Eliminado: '+esc(o.ini)+' &middot; ':'')+'&iexcl;Gana '+esc(E.win?tname(d,E.win):'?')+'!</div>';
+  else if(o) a='<div class="mb-a mp">Eliminado: '+esc(o.ini)+' ('+esc(tname(d,o.t))+') &middot; '+esc(o.v||'')+'</div>';
+  else a='<div class="mb-a">Sin eliminados en este juego</div>';
+  return h+a+'</div>';
+}
+function boardOf(d){ return isElim(d)?elBoard(d):mBoard(d); }
+/* ---------- CARRERA del entrenador que solo dirige (Grupos). 28-nov, maqueta _maquetas/carrera-multi-v2.html aprobada por Roberto:
+   recta SUBIENDO (salida abajo, meta = linea blanca arriba), una ficha de metal por equipo que se DESLIZA suave (sin saltos), puesto en
+   directo, lider con aro dorado, distancia al lider, carril ELIMINADO, cinta de avisos y, al acabar, el ganador; al tocar, los resultados. */
+/* 21-dic (Roberto): en las apps por PUNTOS (Time Sense, 900) la carrera hacia correr. En su lugar, la MEDIA de puntos por ensayo de cada equipo:
+   una fila de rectangulos, el primero a la izquierda ("1º 91,7"); da igual cuantos ensayos lleve cada uno. El jugador no ve reloj ni cuantos lleva cada
+   equipo; el entrenador si ve el numero. Con la misma media, los dos llevan el mismo puesto; al final decide quien termino antes (se dice en resultados). */
+function hMed(H){ var k, s=0, n=0; for(k in (H||{})){ s+=H[k].pts||0; n++; } return n?s/n:-1; }
+function tMed(d,t){ return hMed((d.tm&&d.tm[t]||{}).hits); }
+function f1(x){ return x<0?'–':x.toFixed(1).replace('.',','); }
+function medOrd(L){ return L.slice().sort(function(a,b){ if(!!a.out!==!!b.out) return a.out?1:-1; return (b.m-a.m)||((a.fin||Infinity)-(b.fin||Infinity)||0)||(a.t-b.t); }); }
+function medPos(L,i){ while(i>0 && L[i-1].m===L[i].m && !L[i-1].out===!L[i].out) i--; return i+1; }
+function medL(d,ts){ return medOrd(ts.map(function(t){ var R=d.tm[t]||{}; return {t:t, m:tMed(d,t), out:!!R.out, n:R.step||0, fin:R.fin||0}; })); }
+/* pinta los rectangulos en box; el mismo elemento se desliza a su sitio nuevo. big = pantalla del entrenador */
+function tiles(box,L,key,mine,big,name){
+  var n=L.length, g=big?8:5, w='calc((100% - '+g*(n-1)+'px)/'+n+')', i, x, e;
+  if(box.__k!==key){ box.__k=key; box.innerHTML=''; box.className=(big?'md big':'md')+' n'+n; }
+  for(i=0;i<n;i++){ x=L[i]; e=box.querySelector('[data-t="'+x.t+'"]');
+    if(!e){ e=document.createElement('div'); e.setAttribute('data-t',x.t); e.className='md-t'; e.style.background=x.t===4?'#fff':TEAMS[x.t].c; e.style.color=TEAMS[x.t].t; if(x.t===4) e.style.boxShadow='inset 0 0 0 2px #111'; box.appendChild(e); }
+    e.style.width=w; e.style.left='calc('+i+'*('+w+' + '+g+'px))';
+    e.innerHTML='<b>'+(x.out?'&#10005;':(x.m<0?'&ndash;':medPos(L,i)+'<sup>&ordm;</sup>'))+'</b><span>'+(x.m<0?'':f1(x.m))+'</span>'+(big?'<em>'+esc(name(x.t))+'</em><small>'+x.n+' de '+big+'</small>':'');
+    e.classList.toggle('yo',x.t===mine); e.classList.toggle('out',!!x.out); e.classList.toggle('l1',!!big && !x.out && x.m>=0 && medPos(L,i)===1); }
+}
+function medBuild(d,ts,key){
+  q('mxDir').innerHTML='<div class="mr"><div class="mr-top"><span class="mr-live" id="mrLive"><i></i><span>EN DIRECTO</span></span><span class="mr-code">Sala '+esc(M.code.slice(1))+'</span>'+(M.role==='coach'?'<button type="button" class="mr-x" data-a="stop" aria-label="Parar">&#10005;</button>':'<div class="mr-code" style="color:#d02020">Eliminado</div>')+'</div>'
+    +'<div class="md-h">MEDIA DE PUNTOS</div><div id="mrMed"></div><div class="md-u" id="mrUlt"></div>'
+    +'<div class="mr-tk"><em>MEDIA</em><span id="mrTk">Preparados...</span></div><div class="mr-bn" id="mrBn" data-a="results"></div></div>';
+  M.rc={key:key, ts:ts, cur:{}, tg:{}, prev:null, st:'', raf:0, seen:false, med:true};
+}
+function medRace(d,ts,key){
+  if(!M.rc || M.rc.key!==key) medBuild(d,ts,key);
+  var R=M.rc, L=medL(d,ts), P=R.prev, one=L[0], h=[], nm=function(t){ return tname(d,t); };
+  tiles(q('mrMed'),L,key,0,total(d),nm);
+  ts.forEach(function(t){ var H=(d.tm[t]||{}).hits||{}, k; for(k in H) h.push({t:t, k:+k, s:H[k].s, p:H[k].pts||0, at:H[k].at||0}); });
+  h.sort(function(a,b){ return (b.at-a.at)||(b.k-a.k); });
+  q('mrUlt').innerHTML=h.slice(0,5).map(function(x){ return '<div><u style="background:'+(x.t===4?'#fff;box-shadow:inset 0 0 0 2px #111':TEAMS[x.t].c)+'"></u>'+esc(((d.pl||{})[x.s]||{}).ini||'?')+' &middot; '+x.k+'.&ordm;<b>'+x.p+' puntos</b></div>'; }).join('');
+  if(d.state==='count' && R.st!=='count') rcSay('Preparados...');
+  else if(d.state==='play' && (!P || R.st==='count')) rcSay('¡A jugar!');
+  else if(P && d.state==='play' && one.m>=0 && P.t && one.t!==P.t && one.m>tMed(d,P.t)) rcSay(nm(one.t)+' pasa al primer puesto', TEAMS[one.t].k);
+  R.prev={t:one.m>=0?one.t:0}; R.st=d.state;
+}
+/* empate en la media al terminar: equipos empatados con el ganador y lo que tardo cada uno (null si no hay empate) */
+function medTie(d){
+  if(!isPts() || !d.win || (d.end||{}).r!=='pts') return null; var p=teamPts(d,d.win), L=teamsIn(d).filter(function(t){ var R=d.tm[t]||{}; return !R.out && R.fin && teamPts(d,t)===p; });
+  if(L.length<2 || !d.tPlay) return null; return L.map(function(t){ return {t:t, ms:d.tm[t].fin-d.tPlay}; }).sort(function(a,b){ return a.ms-b.ms; });
+}
+function tieHtml(d,T0){ return 'Empate a '+f1(tMed(d,d.win))+' de media: gana el m&aacute;s r&aacute;pido<br>'+T0.map(function(x){ return esc(tname(d,x.t))+' '+secs(x.ms); }).join(' &middot; '); }
+function rcVal(d,t){ return isPts()?teamPts(d,t):((d.tm[t]||{}).step||0); }
+function rcAt(d,t){ var R=d.tm[t]||{}, h=R.hits&&R.hits[R.step]; return (h&&h.at)||0; }
+function rcOrder(d,ts){ return ts.slice().sort(function(a,b){ var X=d.tm[a]||{}, Y=d.tm[b]||{}; if(!isEnd() && !!X.out!==!!Y.out) return X.out?1:-1; return (rcVal(d,b)-rcVal(d,a))||((rcAt(d,a)||Infinity)-(rcAt(d,b)||Infinity))||(a-b); }); }
+function rcSay(txt,col){ var o=q('mrTk'); if(!o) return; var s=document.createElement('span'); s.id='mrTk'; s.textContent=txt; if(col) s.style.color=col; o.parentNode.replaceChild(s,o); }
+function rcBuild(d,ts,key){
+  var tot=total(d), h='<div class="mr"><div class="mr-top"><span class="mr-live" id="mrLive"><i></i><span>EN DIRECTO</span></span><span class="mr-code">Sala '+esc(M.code.slice(1))+'</span>'+(M.role==='coach'?'<button type="button" class="mr-x" data-a="stop" aria-label="Parar">&#10005;</button>':'<div class="mr-code" style="color:#d02020">Eliminado</div>')+'</div>'
+    +'<div class="mr-clk"><small>TIEMPO DE CARRERA</small><b id="mrClk">0,0<span>s</span></b><div class="mr-meta">'+(isEnd()?'Hasta que fallen &middot; '+esc(unitTxt()):(isPts()?'Meta: '+tot+' ejercicios &middot; gana quien m&aacute;s suma':'Meta: '+shown(tot)+' '+esc(unitTxt())))+'</div></div>'
+    +'<div class="mr-ln'+(ts.length>=4?' n4':'')+(isPts()?' pts':'')+'">'+(isEnd()?'<div class="mr-need" id="mrNeed"><span></span></div>':'<div class="mr-fin"></div><div class="mr-flag">META</div>')+'<div class="mr-st"></div>';
+  ts.forEach(function(t){ var X=TEAMS[t];
+    h+='<div class="mr-l" id="mrL'+t+'"><span class="mr-gap" id="mrG'+t+'"></span><span class="mr-xo">ELIMINADO</span><div class="mr-trk"><div class="mr-tr" id="mrR'+t+'" style="background:linear-gradient(0deg,'+X.k+'d0,'+X.k+')"></div>'
+      +'<div class="mr-tok" id="mrT'+t+'"><div style="background:radial-gradient(circle at 35% 30%,'+X.l+' 0%,'+X.c+' 55%,#000 140%);color:'+X.t+'">0</div></div></div>'
+      +'<div class="mr-ft"><span class="mr-pos" id="mrP'+t+'"></span><span class="mr-nm" style="background:'+X.c+';color:'+X.t+(t===4?';border-color:#888':'')+'">'+esc(tname(d,t))+'</span></div></div>';
+  });
+  h+='</div><div class="mr-tk"><em>CARRERA</em><span id="mrTk">Preparados...</span></div><div class="mr-bn" id="mrBn" data-a="results"></div></div>';
+  q('mxDir').innerHTML=h;
+  M.rc={key:key, ts:ts, cur:{}, tg:{}, prev:null, st:'', said3:false, raf:0, seen:false};
+}
+function rcLoop(){
+  var R=M.rc; if(!R) return;
+  if(M.view!=='play'){ R.raf=0; return; }
+  R.ts.forEach(function(t){
+    var tk=q('mrT'+t), tr=q('mrR'+t); if(!tk) return;
+    var g=R.tg[t]||0, c=R.cur[t]||0; c+=(g-c)*0.06; if(Math.abs(g-c)<0.002) c=g; R.cur[t]=c;
+    var px=(c/(R.tot||1))*Math.max(0,tk.parentNode.clientHeight-46);
+    tk.style.bottom=px+'px'; tr.style.height=(px+23)+'px';
+  });
+  R.raf=requestAnimationFrame(rcLoop);
+}
+function race(d){
+  var ts=teamsIn(d), key=d.round+':'+ts.join(','), tot=total(d);
+  if(isPts()) return medRace(d,ts,key);
+  if(!M.rc || M.rc.key!==key) rcBuild(d,ts,key);
+  var R=M.rc, ord=rcOrder(d,ts), lead=ord[0], LD=d.tm[lead]||{}, mx=0;
+  R.tot=A().shown?shown(tot):tot;
+  if(isEnd()){ var smx=0; ts.forEach(function(t){ smx=Math.max(smx, shown((d.tm[t]||{}).step)); }); R.tot=Math.max(8, smx+3); }   /* hasta que fallen: escala que crece */
+  ord.forEach(function(t,i){
+    var S=d.tm[t]||{}, st=Math.min(S.step||0,tot), tk=q('mrT'+t), pe=q('mrP'+t);
+    if(st>mx) mx=st;
+    R.tg[t]=A().shown?shown(st):st;
+    tk.firstChild.textContent=(S.out && !isEnd())?'✕':(A().shown?shown(st):st);
+    tk.classList.toggle('lead', t===lead && !S.out && rcVal(d,t)>0); tk.classList.toggle('out',!!S.out);
+    q('mrL'+t).classList.toggle('out',!!S.out);
+    pe.innerHTML=(S.out && !isEnd())?'--':(i+1)+'<sup>&ordm;</sup>'; pe.className='mr-pos'+(i===0&&(!S.out||isEnd())?' p1':'');
+    if(isPts()){ var gp=q('mrG'+t); gp.className='mr-gap mr-pts'; gp.style.color=(t===lead && rcVal(d,t)>0)?'#c08f00':TEAMS[t].k; gp.innerHTML=S.out?'':'<b>'+teamPts(d,t)+'</b><small>PUNTOS</small>'; } else   /* 29-nov (Roberto, 900): la suma de puntos de cada equipo, en GRANDE y en su color (el que va primero, en dorado) */
+    q('mrG'+t).textContent=(isEnd()?((t===lead||(LD.step||0)===st)?'':'-'+((LD.step||0)-st)):((S.out||t===lead||LD.out||(LD.step||0)===st)?'':'-'+((LD.step||0)-st)));
+  });
+  /* hasta que fallen: si solo queda un equipo en juego y va por detras, linea dorada con lo que necesita para ganar */
+  var nd=q('mrNeed');
+  if(nd){ var al=ts.filter(function(t){ return !(d.tm[t]||{}).out; }), mo=-1;
+    ts.forEach(function(t){ if((d.tm[t]||{}).out) mo=Math.max(mo,(d.tm[t]||{}).step||0); });
+    if(d.state==='play' && al.length===1 && mo>=0 && ((d.tm[al[0]]||{}).step||0)<=mo){
+      var need=shown(mo+1), tk0=q('mrT'+al[0]), hh=tk0?tk0.parentNode.clientHeight-46:0;
+      nd.style.display='block'; nd.style.bottom=(62+(need/(R.tot||1))*hh+23)+'px'; nd.firstChild.textContent=need+' PARA GANAR';
+      R.need={t:al[0], n:need};
+    } else { nd.style.display='none'; R.need=null; }
+  }
+  /* cinta de avisos: comparando con la vez anterior */
+  var P=R.prev, msgd=false;
+  if(d.state==='count' && R.st!=='count'){ rcSay('Preparados...'); msgd=true; }
+  if(d.state==='play' && R.st!=='play' && (!P || R.st==='count')){ rcSay('¡Salida!'); msgd=true; }
+  if(P && d.state==='play'){
+    ts.forEach(function(t){ var S=d.tm[t]||{}; if(!msgd && S.out && !P.out[t]){ var f=S.fail||{}, w=d.pl&&d.pl[f.s]; rcSay(tname(d,t)+(isEnd()?' falla con '+shown(S.step)+(R.need?' · '+tname(d,R.need.t)+' necesita '+R.need.n:''):' eliminado'+(w?' · fallo de '+w.ini:'')),'#e84030'); msgd=true; } });
+    if(!msgd && P.lead && lead!==P.lead && !LD.out && rcVal(d,lead)>rcVal(d,P.lead)){ rcSay(tname(d,lead)+' adelanta a '+tname(d,P.lead), TEAMS[lead].k); msgd=true; }
+    if(!msgd && !R.said3 && !isPts() && !isEnd() && tot>5 && mx>=tot-3){ R.said3=true; rcSay('¡Últimos 3! '+tname(d,lead)+' en cabeza','#c08f00'); }
+  }
+  if(P && d.state==='play' && !msgd){ ts.forEach(function(t){ var S=d.tm[t]||{}; if(!msgd && (S.fails||0)>((P.fl||{})[t]||0)){ var f=S.fail||{}, w=d.pl&&d.pl[f.s]; rcSay(tname(d,t)+' falla'+(w?' ('+w.ini+')':'')+': repite', '#d02020'); msgd=true; } }); }
+  var po={}, fl={}; ts.forEach(function(t){ po[t]=!!(d.tm[t]||{}).out; fl[t]=(d.tm[t]||{}).fails||0; });
+  R.prev={lead:lead, out:po, fl:fl}; R.st=d.state;
+  if(!R.raf) R.raf=requestAnimationFrame(rcLoop);
+}
+/* fin de la carrera (entrenador que dirige): ganador encima de la pista; al tocar, end() con los resultados de todos */
+function raceFin(d){
+  var R=M.rc, e=d.end||{};
+  if(!R || R.seen || d.kind!=='grp' || (d.pl&&d.pl[M.sid]&&!elOut(d,M.sid)) || R.key.split(':')[0]!==String(d.round) || e.r==='stop' || !d.win) return false;
+  if(R.st==='end') return true;
+  timers(); M.tLocal=0;
+  race(d);   /* posiciones finales (ya con R.st='end') */
+  var W=TEAMS[d.win], wn=tname(d,d.win), ms=(e.at && d.tPlay)?(e.at-d.tPlay):0, sub='';
+  var lv=q('mrLive'); if(lv){ lv.classList.add('off'); lv.lastChild.textContent='FINAL'; }
+  if(ms && q('mrClk')) q('mrClk').innerHTML=(ms/1000).toFixed(1).replace('.',',')+'<span>s</span>';
+  if(e.r==='done'){ sub=shown(total(d))+' '+unitTxt()+' en '+secs(ms); rcSay('¡META! '+wn+' '+shown(total(d))+' '+unitTxt()+' en '+secs(ms), W.k); }
+  else if(e.r==='chain'){ var ws=shown((d.tm[d.win]||{}).step); sub=ws+' '+unitTxt(); rcSay(wn+' gana con '+ws+' '+unitTxt(), W.k); }
+  else if(e.r==='pts'){ var T3=medTie(d); sub=T3?'':f1(tMed(d,d.win))+' puntos de media'; rcSay(wn+' gana con '+f1(tMed(d,d.win))+' de media'+(T3?' (empate: el más rápido)':''), W.k); }
+  else { sub='Los demás equipos han fallado'; rcSay(wn+' gana: los demás, eliminados', W.k); }
+  var bd=(d.comp||isElim(d))?boardOf(d):'';   /* 14-dic (Roberto): al acabar la carrera, tambien el marcador del partido */
+  q('mrBn').innerHTML=bnHtml(d,sub,bd); if(T3) q('mrBn').querySelector('.mr-bt').innerHTML=tieHtml(d,T3);
+  q('mrBn').classList.toggle('bd',!!bd); q('mrBn').classList.add('on');
+  return true;
+}
+/* ---------- fin ---------- */
+function fmt(ms){ return ms<10000 ? Math.round(ms)+' ms' : secs(ms); }   /* medias de reaccion en ms */
+function secs(ms){ return (ms/1000).toFixed(2).replace('.',',')+' s'; }
+function end(d){
+  if(isDuel(d)) return endDuel(d);
+  timers(); M.tLocal=0;
+  var e=d.end||{}, coach=M.role==='coach', tit='', sub='', rows='', cam=[], H, n, prevAt;
+  var tot=(e.at && d.tPlay)?(e.at-d.tPlay):0;
+  q('mxV_end').classList.toggle('grp', d.kind==='grp');
+  if(d.kind==='grp'){
+    /* 28-nov (Roberto, maqueta carrera-multi-v2): resultados de TODOS los equipos en tarjetas compactas (caben 4 equipos de 4 sin desplazarse):
+       banda del color a todo el alto, jugadores en 2 columnas de mejor a peor media, iniciales destacadas y "turnos · media" pequeno al lado */
+    var me=d.pl&&d.pl[M.sid], W=d.win?TEAMS[d.win]:null, wn=d.win?tname(d,d.win):'', tt0=total(d);
+    if(e.r==='stop') tit='Partida parada'; else if(me && d.win===me.t) tit='¡Habéis ganado!'; else if(me) tit=W?('Gana '+wn):'Sin ganador'; else tit='Resultados';
+    var EN=isElim(d)?elNow(d):null;
+    if(EN && e.r!=='stop' && W){ if(EN.over) tit=(me && me.t===EN.win)?'¡Habéis ganado la eliminación!':('Gana '+tname(d,EN.win)); else if(EN.now===M.sid) tit='Estás eliminado'; else tit=(me && d.win===me.t)?'¡Juego para vosotros!':('Juego para '+wn); }
+    var ts=teamsIn(d).sort(function(a,b){ if(a===d.win) return -1; if(b===d.win) return 1; var X=d.tm[a], Y=d.tm[b]; if(isEnd()) return ((Y.step||0)-(X.step||0))||((stepAt(d,a)||Infinity)-(stepAt(d,b)||Infinity)); if(!!X.out!==!!Y.out) return X.out?1:-1; return isPts()?(teamPts(d,b)-teamPts(d,a)):((Y.step||0)-(X.step||0)); });
+    sub='<div class="mq-md">'+esc(modeTxt(d))+'</div><div class="mq-lg">JUGADOR &nbsp; turnos &middot; media</div>'+(medTie(d)?'<div class="md-tie">'+tieHtml(d,medTie(d))+'</div>':'')+'<div class="mq-ls">';
+    ts.forEach(function(t,i){
+      var X=TEAMS[t], R=d.tm[t]||{}, f=R.fail||{}, ms=members(d,t), agg={}, Ht=R.hits||{}, tk=0, tr=0, big, k2;
+      ms.forEach(function(s){ agg[s]={c:0,rt:0,k:0,p:0}; });
+      for(k2 in Ht){ var a=agg[Ht[k2].s]; if(a){ a.c++; a.p+=(Ht[k2].pts||0); if(Ht[k2].rt!=null){ a.rt+=Ht[k2].rt; a.k++; tr+=Ht[k2].rt; tk++; } } }
+      if(isEnd()) big=shown(R.step)+'<small>'+esc(unitTxt())+'</small>';
+      else if(isPts()) big=(R.out?'<span style="color:#e84030">ELIM.</span>':f1(tMed(d,t)))+'<small>'+((medTie(d)||[]).some(function(x){ return x.t===t; })?'en '+secs(R.fin-d.tPlay):'de media')+'</small>';
+      else if(R.out) big='<span style="color:#e84030">ELIM.</span><small>'+(R.step||0)+((R.step||0)===1?' acierto':' aciertos')+'</small>';
+      else if(R.fin && d.tPlay) big=secs(R.fin-d.tPlay)+'<small>'+shown(R.step||0)+'/'+shown(tt0)+(R.fails?' &middot; '+R.fails+(R.fails===1?' fallo':' fallos'):'')+'</small>';
+      else big=shown(R.step||0)+'/'+shown(tt0)+'<small>'+esc(unitTxt())+(R.fails?' &middot; '+R.fails+(R.fails===1?' fallo':' fallos'):'')+'</small>';
+      sub+='<div class="mq-c'+(t===d.win?' win':'')+'" style="border-left-color:'+(t===4?'#e8e8e8':X.c)+'"><div class="mq-h"><span class="mr-pos" style="color:'+X.k+'">'+((R.out && !isEnd())?'&#10005;':(i+1)+'<sup>&ordm;</sup>')+'</span>'
+        +'<div class="mq-w"><b style="color:'+X.k+'">'+esc(tname(d,t))+'</b><span>'+(isPts()?teamPts(d,t)+' puntos en '+(R.step||0):(tk?'Media '+fmt(tr/tk):'&nbsp;'))+'</span></div><div class="mq-big">'+big+'</div></div>';
+      if(R.out && R.fail) sub+='<div class="mq-x">'+(d.pl[f.s]?'Fallo de '+esc(d.pl[f.s].ini)+': ':'Fallo: ')+esc(f.msg||'')+'</div>';
+      var ps=ms.slice().sort(function(x,y){ var A1=agg[x], B1=agg[y]; if(isPts()) return (B1.c?B1.p/B1.c:-1)-(A1.c?A1.p/A1.c:-1); if(!A1.k||!B1.k) return (B1.k?1:0)-(A1.k?1:0); return A1.rt/A1.k-B1.rt/B1.k; });
+      sub+='<div class="mq-g'+((me && me.t!==t)?' oth':'')+'" style="grid-template-rows:repeat('+Math.max(1,Math.ceil(ps.length/2))+',auto)">';
+      ps.forEach(function(s){ var a=agg[s]; var nf=((R.pf||{})[s]||0); sub+='<div class="mq-p"><b>'+esc(d.pl[s].ini||'?')+(s===M.sid?'*':'')+'</b>'+((EN && EN.now===s)?'<i style="color:#d02020;font-weight:900">ELIMINADO</i>':'')+'<i>'+a.c+' &middot; '+(isPts()?f1(a.c?a.p/a.c:-1):(a.k?fmt(a.rt/a.k):'--'))+(nf?' &middot; <span style="color:#d02020">'+nf+(nf===1?' fallo':' fallos')+'</span>':'')+'</i></div>'; });
+      sub+='</div></div>';
+    });
+    sub+='</div>';
+    q('mxEndTab').innerHTML='';
+    teamsIn(d).forEach(function(x){ var hh=d.tm[x].hits||{}, k; prevAt=d.tPlay; for(k=1;k<=(d.tm[x].step||0);k++){ if(hh[k] && hh[k].at && prevAt){ if(hh[k].rt!=null) cam.push((hh[k].at-prevAt)-hh[k].rt); prevAt=hh[k].at; } } });
+  } else {
+    H=d.hits||{}; var sum=0, k=0, ss=stations(d), ag={}, pt=0;
+    ss.forEach(function(s){ ag[s]={c:0,rt:0,k:0,p:0}; });
+    for(n=1;n<=d.step;n++){ var hh2=H[n]; if(!hh2) continue; pt+=(hh2.pts||0); if(hh2.rt!=null){ sum+=hh2.rt; k++; } if(ag[hh2.s]){ ag[hh2.s].c++; ag[hh2.s].p+=(hh2.pts||0); if(hh2.rt!=null){ ag[hh2.s].rt+=hh2.rt; ag[hh2.s].k++; } } }
+    if(e.r==='done') tit='¡Completado!'; else if(e.r==='wrong') tit='Fallo'; else tit='Partida parada';
+    sub=(isPts()?'<b style="font-size:22px;color:#111">'+pt+' puntos</b> de '+(total(d)*100)+'<br>':(k?'<b style="font-size:22px;color:#111">Media: '+fmt(sum/k)+'</b><br>':''))+'Tiempo total: '+secs(tot)+(e.r!=='done'?' · '+d.step+' de '+total(d):'');
+    if(e.r==='wrong') sub='<span class="mx-x">Estación '+((d.st[e.s]||{}).n||'?')+': '+esc(e.msg||'fallo')+'</span><br>'+sub;
+    ss.forEach(function(s){ var a=ag[s]; rows+='<tr><td>Estación '+d.st[s].n+(s===M.sid?' *':'')+'</td><td>'+a.c+'</td><td>'+(isPts()?a.p:(a.k?fmt(a.rt/a.k):'--'))+'</td></tr>'; });
+    q('mxEndTab').innerHTML='<tr><th>Estación</th><th>Turnos</th><th>'+(isPts()?'Puntos':'Media')+'</th></tr>'+rows;
+    prevAt=d.tPlay; for(n=1;n<=d.step;n++){ var h3=H[n]; if(h3 && h3.at && prevAt){ if(h3.rt!=null) cam.push((h3.at-prevAt)-h3.rt); prevAt=h3.at; } }
+  }
+  q('mxEndT').textContent=tit; q('mxEndS').innerHTML=sub;
+  var cm=cam.length?cam.reduce(function(a,b){ return a+b; },0)/cam.length:0;
+  q('mxEndNet').textContent=(cam.length && !isEnd())?('Paso de turno (red y espera): '+Math.round(cm)+' ms de media'):'';
+  q('mxAgainW').style.display=coach?'':'none'; q('mxZeroE').style.display=(coach && d.kind==='grp')?'':'none';
+  if(d.kind==='grp' && (d.comp||isElim(d))){   /* 14-dic: marcador del partido, protagonista en la parte de abajo */
+    q('mxTally').innerHTML=boardOf(d);
+  } else if(d.kind==='grp'){   /* marcador global: lo guardado + esta partida (si no se ha parado) */
+    var tl=Object.assign({}, d.wins||{}), np=d.played||0, th='', tt;
+    if(e.r!=='stop'){ np++; if(d.win) tl[d.win]=(tl[d.win]||0)+1; }
+    for(tt=1;tt<=(d.nT||2);tt++){ if(!members(d,tt).length && !tl[tt]) continue; th+='<div class="mq-tc" style="border-left-color:'+(tt===4?'#e8e8e8':TEAMS[tt].c)+'"><span style="color:'+TEAMS[tt].k+'">'+esc(tname(d,tt))+'</span><b>'+(tl[tt]||0)+'</b></div>'; }
+    q('mxTally').innerHTML='<div class="mq-tt">Global &middot; '+np+(np===1?' partida':' partidas')+'</div><div class="mq-tr">'+th+'</div>';
+  } else q('mxTally').innerHTML='';
+  if(d.kind==='grp' && coach) q('mxTally').insertAdjacentHTML('beforeend','<div class="mx-rbrow"><div class="mx-rb"><button type="button" class="blk" data-a="dlobby">Volver a la sala</button></div></div>');   /* 3-dic: cambiar equipos o quitar a alguien */
+  view('end'); endFit();
+}
+/* 14-dic: en el movil del deportista el marcador del partido SIEMPRE se ve entero abajo: si no cabe todo, primero se quitan los datos de red y la leyenda,
+   despues el detalle por jugador de los demas equipos y, si aun no cabe, el marcador se queda fijo abajo y lo de arriba se desplaza */
+function endFit(){
+  var v=q('mxV_end'), p=v && v.querySelector('.mx-pb'), d=M.d, i, K=['ef1','ef2','ef3']; if(!p) return;
+  K.forEach(function(c){ v.classList.remove(c); });
+  if(!d || d.state!=='end' || d.kind!=='grp' || !d.comp || (M.role==='coach' && !isDuel(d))) return;
+  for(i=0;i<(M.role==='coach'?2:3) && p.scrollHeight>p.clientHeight+1;i++) v.classList.add(K[i]);
+}
+window.addEventListener('resize', function(){ if(M.d && M.d.state==='end') endFit(); });
+})();
+</script>
+<script>
+/* ================= MULTI · ADAPTADOR SQUARES REACTION (v1, 2026-12-21) =================
+   Pedido por Roberto: SOLO GRUPOS, Normal y Extremo. Rejilla de 16 cuadrados que comparten todos los del equipo; cada turno, un jugador quita 2, 3 o 4
+   y pasa al siguiente. Al acabar una pantalla sale otra con los 16 en blanco (2, 3 o 4 pantallas). Gana la carrera quien antes las termina.
+   - REPARTO calculado al crear el juego (mkSplit) y el MISMO para todos los equipos (tambien los cuadrados y su orden): los turnos de cada pantalla
+     suman 16 justos; si quedan 4 se piden los 4, si quedan 3 los 3, y nunca queda uno suelto. Para que la meta sea fija, cada pantalla tiene 5 turnos
+     (la segunda, 6): 2 pantallas = 11 turnos, 3 = 16, 4 = 21.
+   - Normal: de uno en uno. Extremo: los 2, 3 o 4 del turno bajan a la vez.
+   - El primero de cada turno (en Extremo, todos) baja en 1,5 s y no en 1 s: hay que darse cuenta de que te toca.
+   - FALLO (se escapa, o se toca uno blanco): suena, 0,5 s de pausa y se repite SOLO ese cuadrado (en Extremo, si se toca uno blanco, los que faltan).
+     No cambia de turno. Los fallos se cuentan en resultados (res.ko).
+   - Los que esperan ven la rejilla con los cuadrados que ya ha quitado su equipo (se actualiza al acabar cada turno: sin gasto extra).
+   Usa de la app los estilos .sq / .sq-fill / .shr / .dead y SQN_MS. */
+(function(){
+var N=16, FIRST_MS=1500, NEXT_MS=(typeof SQN_MS==='number')?SQN_MS:1000, PAUSE_MS=500, cur=null;
+(function(){ var s=document.createElement('style'); s.textContent=
+  '.sqm{flex:1;min-height:0;display:flex;flex-direction:column;gap:8px;}'
+ +'.sqm-t{flex:none;height:40px;display:flex;align-items:center;justify-content:center;gap:12px;font:900 20px Arial,sans-serif;color:#111;text-transform:uppercase;white-space:nowrap;}'
+ +'.sqm-t span{font-size:13px;letter-spacing:.06em;color:#666;}.sqm.me .sqm-t{background:#b03020;color:#fff;border-radius:8px;}.sqm.me .sqm-t span{color:#fff;}.sqm-t.ko b{animation:sqmko .5s;}'
+ +'@keyframes sqmko{0%,60%{opacity:.15}}'
+ +'.sqm-a{flex:1;min-height:0;display:flex;align-items:center;justify-content:center;touch-action:none;}'
+ +'.sqm-g{width:300px;height:300px;display:grid;grid-template-columns:repeat(4,1fr);grid-template-rows:repeat(4,1fr);gap:6px;background:#000;padding:6px;box-sizing:border-box;border-radius:14px;touch-action:none;}'
+ +'.sqm.wait .sqm-g{opacity:.5;}';
+ document.head.appendChild(s); })();
+function shuf(a){ for(var i=a.length-1;i>0;i--){ var j=Math.floor(Math.random()*(i+1)), t=a[i]; a[i]=a[j]; a[j]=t; } return a; }
+/* todas las formas de sumar 16 con k turnos de 2, 3 o 4 en las que no quedan nunca 4 y se piden 2; se elige una al azar */
+function splits(k){ var out=[]; (function go(p,left){ if(p.length===k){ if(!left) out.push(p); return; } [2,3,4].forEach(function(x){ if(x>left || left-x===1 || (left===4 && x!==4) || (left===3 && x!==3)) return; go(p.concat(x),left-x); }); })([],N); return out; }
+function mkSplit(k){ var L=splits(k); return L[Math.floor(Math.random()*L.length)]; }
+function perScreen(p){ return p===1?6:5; }   /* turnos de la pantalla p (0..) */
+function screens(cfg){ return Math.max(2,Math.min(4,parseInt(cfg&&cfg.p,10)||2)); }
+function total(cfg){ var n=0, p; for(p=0;p<screens(cfg);p++) n+=perScreen(p); return n; }
+function fit(root){ var a=root.querySelector('.sqm-a'), g=root.querySelector('.sqm-g'), s=Math.floor(Math.min(a.clientWidth,a.clientHeight)); if(s>60){ g.style.width=s+'px'; g.style.height=s+'px'; } }
+/* rejilla con lo que ya ha quitado el equipo ANTES del turno 'step' */
+function frame(stage, ctx, step, cls, txt, sub){
+  var L=(ctx.set&&ctx.set.list)||[], T=L[Math.min(step,L.length-1)], h='<div class="sqm '+cls+'"><div class="sqm-t"><b></b><span></span></div><div class="sqm-a"><div class="sqm-g">', dead={}, i, j;
+  for(j=0;T && j<L.length;j++) if(j<step && L[j].p===T.p) L[j].c.forEach(function(x){ dead[x]=1; });
+  for(i=0;i<N;i++) h+='<div class="sq'+(dead[i]?' dead':'')+'" data-i="'+i+'"><div class="sq-fill"></div></div>';
+  stage.innerHTML=h+'</div></div></div>';
+  var root=stage.firstChild; root.querySelector('.sqm-t b').textContent=txt||''; root.querySelector('.sqm-t span').textContent=sub||'';
+  fit(root); setTimeout(function(){ if(root.isConnected) fit(root); },0);
+  return {root:root, sq:[].slice.call(root.querySelectorAll('.sq')), T:T};
+}
+function pTxt(ctx,T){ return 'Pantalla '+((T?T.p:0)+1)+' de '+screens(ctx.cfg); }
+window.MPA={
+  id:'squares', name:'Squares Reaction', grpOnly:true, fair:true, noCheck:true, perTap:true, unit:'turnos',
+  resize:function(stage){ var r=stage&&stage.querySelector('.sqm'); if(r) fit(r); },
+  opts:function(){ return [ {k:'mo', label:'Juego', items:[['normal','Normal'],['extremo','Extremo']], def:'normal'}, {k:'p', label:'Pantallas de 16 cuadrados', items:[['2','2'],['3','3'],['4','4']], def:'2'} ]; },
+  total:total,
+  modeTxt:function(cfg){ return (cfg.mo==='extremo'?'Extremo':'Normal')+' · '+screens(cfg)+' pantallas'; },
+  rules:function(cfg){ return 'Entre todo el equipo quitáis los 16 cuadrados. En cada turno te tocan 2, 3 o 4: pulsa los que se ponen en rojo antes de que desaparezcan'+(cfg.mo==='extremo'?' (salen a la vez)':'')+'. Si uno se escapa o pulsas uno blanco, se repite. Gana el equipo que antes acaba las '+screens(cfg)+' pantallas.'; },
+  newSet:function(cfg){
+    var list=[], p, o, i=0; for(p=0;p<screens(cfg);p++){ o=[]; for(i=0;i<N;i++) o.push(i); shuf(o); mkSplit(perScreen(p)).forEach(function(k){ list.push({p:p, c:o.splice(0,k)}); }); }
+    return {list:list};
+  },
+  idle:function(stage,ctx){
+    var L=(ctx.set&&ctx.set.list)||[], T=L[ctx.step], who=(ctx.names||{})[ctx.act]||'';
+    if(ctx.fin || ctx.out){ frame(stage,ctx,L.length,'wait',ctx.out?'Terminado':'¡Meta!',''); return; }
+    frame(stage,ctx,ctx.playing?ctx.step:0,'wait',ctx.playing?(who?'Juega '+who:'Espera'):'Preparados',pTxt(ctx,T));
+    try{ if(ctx.playing && T && window.mpCalm) mpCalm(FIRST_MS+T.c.length*700); }catch(e){}
+  },
+  active:function(stage,ctx,done){
+    var F=frame(stage,ctx,ctx.step,'me','',''), ex=ctx.cfg.mo==='extremo', T=F.T, left=T.c.slice(), on={}, t0={},   /* t0: primera vez que bajo cada cuadrado; si se falla, su tiempo sigue contando desde ahi */
+      raf=0, tos=[], fin=false, lock=false, rts=[], ko=0, g=F.root.querySelector('.sqm-g'), hd=F.root.querySelector('.sqm-t');
+    function say(){ hd.children[0].textContent='Te toca: '+left.length; hd.children[1].textContent=pTxt(ctx,T); }
+    function drop(i,ms){ on[i]={t:performance.now(), d:ms}; if(!t0[i]) t0[i]=on[i].t; F.sq[i].classList.add('shr'); if(!raf) raf=requestAnimationFrame(loop); }
+    function full(i){ delete on[i]; F.sq[i].classList.remove('shr'); F.sq[i].firstChild.style.height='100%'; }
+    function later(f){ tos.push(setTimeout(function(){ if(!fin) f(); },PAUSE_MS)); }
+    function bad(){ ko++; sndFail(); hd.classList.remove('ko'); void hd.offsetWidth; hd.classList.add('ko'); }
+    function loop(){ raf=0; if(fin) return; var now=performance.now(), k, f, any=false;
+      for(k in on){ f=1-(now-on[k].t)/on[k].d; if(f<=0) lost(+k); else { F.sq[k].firstChild.style.height=(f*100).toFixed(1)+'%'; any=true; } }
+      if(any && !raf) raf=requestAnimationFrame(loop); }
+    function lost(i){ full(i); bad(); later(function(){ if(!lock) drop(i,FIRST_MS); }); }   /* se ha escapado: vuelve a blanco y baja otra vez */
+    function wrong(){ lock=true; bad(); Object.keys(on).forEach(function(k){ full(+k); }); later(function(){ lock=false; (ex?left:left.slice(0,1)).forEach(function(i){ if(!on[i]) drop(i,FIRST_MS); }); }); }
+    function down(e){
+      if(e.cancelable) e.preventDefault(); if(fin || lock) return; var el=e.target.closest?e.target.closest('.sq'):null; if(!el) return;
+      var i=+el.getAttribute('data-i'), o=on[i], now=performance.now(), t=e.timeStamp;
+      if(el.classList.contains('dead')) return;   /* hueco: no hace nada */
+      if(!o){ if(!Object.keys(on).length) return; wrong(); return; }   /* en la pausa tras un fallo no hay ninguno en rojo: no cuenta */
+      if(!(t>=o.t && t<=now)) t=now;
+      rts.push(t-t0[i]); full(i); el.classList.add('dead'); left.splice(left.indexOf(i),1); sndSymbol();
+      if(!left.length){ fin=true; stop(); done({ok:true, rt:rts.reduce(function(a,b){ return a+b; },0)/rts.length, ko:ko}); return; }
+      say(); if(!ex) drop(left[0],NEXT_MS);
+    }
+    function stop(){ cancelAnimationFrame(raf); raf=0; tos.forEach(clearTimeout); }
+    say(); g.addEventListener('pointerdown', down, {passive:false}); (ex?left.slice():left.slice(0,1)).forEach(function(i){ drop(i,FIRST_MS); });
+    return function(){ fin=true; stop(); g.removeEventListener('pointerdown', down); };
+  }
+};
+window.__sqmSplits=splits;
+})();
+</script>
+<!-- /RDS MULTI -->
 </body>
 </html>
