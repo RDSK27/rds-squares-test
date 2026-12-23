@@ -1,5 +1,5 @@
 /* RDS Squares Reaction - Service Worker */
-var CACHE = 'squares-v43';
+var CACHE = 'squares-v44';
 var ASSETS = [
   './',
   './index.html',
